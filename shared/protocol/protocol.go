@@ -75,6 +75,12 @@ const CapSelfUpgrade = "self_upgrade"
 // 协商挑节点(与自升级同理):在线节点都没这个能力时直接提示"需升级节点"。
 const CapProbeTest = "probe_test"
 
+// CapCertInfo 声明节点会在 HTTP(S) 探测结果里回报目标证书的到期时间
+// (ProbeResultPayload.CertNotAfterUnix)。老版本节点该字段恒为 0,证书监控在它们身上
+// 会静默失效(页面显示"已是最新"却从不告警)——所以表单要据能力协商提示用户升级,
+// 与 one-click upgrade / probe_test 同款(见 AGENTS.md「Agent 版本号」)。
+const CapCertInfo = "cert_info"
+
 const (
 	AckPending  = "pending"  // 等待管理员批准,连接保持
 	AckApproved = "approved" // 已批准节点
@@ -163,6 +169,11 @@ type ProbeResultPayload struct {
 	SpeedKbps float64 `json:"speed_kbps,omitempty"`
 	// Bytes 是本次下载的字节数(失败时是已读到的部分,排障用)。
 	Bytes int64 `json:"bytes,omitempty"`
+	// CertNotAfterUnix 是本次 HTTP(S) 探测所建连接的 TLS 证书到期时间(Unix 秒,
+	// 取叶子证书 resp.TLS.PeerCertificates[0].NotAfter)。0 = 没有观测到证书:
+	// 明文 HTTP、TLS 握手失败(此时探测本身已判失败)、或节点的版本过旧(不采集)。
+	// Dashboard 侧据此做「证书即将到期」判定,跨节点取本轮最早到期的那张。
+	CertNotAfterUnix int64 `json:"cert_not_after_unix,omitempty"`
 }
 
 // ProbeTestPayload 一次测试下发。没有 round_id/monitor_id:测试不建轮次、不落库,
@@ -186,6 +197,9 @@ type ProbeTestResultPayload struct {
 	// 测试面板要能当场告诉用户"这条链路下这个文件有多快"。
 	SpeedKbps float64 `json:"speed_kbps,omitempty"`
 	Bytes     int64   `json:"bytes,omitempty"`
+	// CertNotAfterUnix 语义同 ProbeResultPayload.CertNotAfterUnix:测试面板要能当场
+	// 看到"这张证书还有几天到期"(0 = 无观测)。
+	CertNotAfterUnix int64 `json:"cert_not_after_unix,omitempty"`
 }
 
 // ProbeTestDetail 一次测试的请求与响应明细。请求字段对 ping/tcp 只填 Target;

@@ -109,6 +109,8 @@ type sample struct {
 	// errText 是失败原因(成功为空):总览卡片的节点明细要显示"这个节点为什么挂了",
 	// 而原因只随这一次回传到达,出了轮次就只剩结果表里那一行。
 	errText string
+	// certNotAfterUnix 是本次探测观测到的证书到期时间(Unix 秒,HTTP(S) 才有;0 = 无观测)。
+	certNotAfterUnix int64
 }
 
 func NewRound(spec RoundSpec) *InFlightRound {
@@ -171,7 +173,9 @@ func (r *InFlightRound) UndispatchedAgents() []string {
 
 // AddResult 记录按时回传的结果;晚于定稿返回 false(调用方标记 late 入库)。
 // errText 是失败原因(成功传空串),只用于推送里的节点明细,不参与聚合判定。
-func (r *InFlightRound) AddResult(agentID string, ok bool, latencyMs, speedKbps float64, errText string) bool {
+// certNotAfterUnix 是本次观测到的证书到期时间(0 = 无观测,HTTP(S) 才有)。
+func (r *InFlightRound) AddResult(agentID string, ok bool, latencyMs, speedKbps float64,
+	errText string, certNotAfterUnix int64) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -180,7 +184,8 @@ func (r *InFlightRound) AddResult(agentID string, ok bool, latencyMs, speedKbps 
 	if _, dup := r.results[agentID]; dup {
 		return true // 同一节点同一轮只认第一份
 	}
-	r.results[agentID] = sample{ok: ok, latencyMs: latencyMs, speedKbps: speedKbps, errText: errText}
+	r.results[agentID] = sample{ok: ok, latencyMs: latencyMs, speedKbps: speedKbps,
+		errText: errText, certNotAfterUnix: certNotAfterUnix}
 	// 唤醒正在等这个节点的串行下发方(通道只关一次,关完即摘掉)。
 	if ch, waiting := r.waiters[agentID]; waiting {
 		close(ch)
@@ -297,6 +302,10 @@ type Aggregation struct {
 	// 它们在 MissingAlive/MissingDead 里)。浏览器推送总览卡片的节点明细直接取它,
 	// 不必为每个轮次定稿回查结果表。
 	Samples []AgentSample
+	// CertNotAfter 是本轮各节点观测到的**最早**证书到期时间(零值 = 全轮无观测:
+	// 明文 HTTP / 全部 TLS 失败 / 节点版本过旧不采集)。跨节点取最早是安全侧:
+	// 同一域名在不同出口看到同一张证书时结果不变,万一不同(多边缘/地理 DNS)也先提醒最紧迫的。
+	CertNotAfter time.Time
 }
 
 // AgentSample 本轮某指派节点回传样本的展示视图(总览卡片「节点明细」用)。
@@ -339,6 +348,13 @@ func aggregate(spec RoundSpec, results map[string]sample, dead, undispatched map
 			agg.LatencyCount++
 			if eff {
 				agg.Success++
+			}
+			// 证书观测:取本轮各节点里最早的到期时间(仅 http 会带值,0 = 无观测)。
+			if s.certNotAfterUnix > 0 {
+				t := time.Unix(s.certNotAfterUnix, 0).UTC()
+				if agg.CertNotAfter.IsZero() || t.Before(agg.CertNotAfter) {
+					agg.CertNotAfter = t
+				}
 			}
 			// 推送用的展示视图与聚合同一份样本:OK 也是折算后的有效判定。
 			agg.Samples = append(agg.Samples, AgentSample{

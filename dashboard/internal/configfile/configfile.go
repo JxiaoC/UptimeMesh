@@ -31,7 +31,10 @@ import (
 const Kind = "uptimemesh.config"
 
 // CurrentVersion 是当前仪表盘支持的最高配置版本。新增/修改字段必须 +1(见包注释)。
-const CurrentVersion = 1
+//
+// v2 起 Monitor 增加 certCheck / certExpiryDays(HTTP(S) 证书到期监控,
+// 见 .scratch/cert-monitor/spec.md)。
+const CurrentVersion = 2
 
 // ExportedAtLayout 是 exportedAt 的时间格式,与接口里其它时间字段一致。
 const ExportedAtLayout = "2006-01-02 15:04:05"
@@ -124,6 +127,10 @@ type Monitor struct {
 	ExpectContains    []string          `json:"expectContains,omitempty"`
 	ExpectNotContains []string          `json:"expectNotContains,omitempty"`
 	AllowInsecureTLS  *bool             `json:"allowInsecureTLS,omitempty"`
+	// CertCheck / CertExpiryDays 是 HTTP(S) 证书到期监控(仅 http 类型有意义)。
+	// 指针区分「文件里没写」(回落默认:勾选 / 7 天)与「显式写了 false / 0」。
+	CertCheck      *bool `json:"certCheck,omitempty"`
+	CertExpiryDays *int  `json:"certExpiryDays,omitempty"`
 	InvertMode        *bool             `json:"invertMode,omitempty"`
 	IPVersion         string            `json:"ipVersion,omitempty"`
 	// JSON 断言(JSONata 表达式取值后与期望值比较)。
@@ -215,9 +222,11 @@ func Decode(raw []byte) (*File, error) {
 
 // migrations 把 configVersion == key 的文件就地升级到 key+1。
 //
-// 首次发版(CurrentVersion = 1)没有任何历史版本,故这里是空的 —— 但机制必须在,
-// 且被单测覆盖(用 migrateTo 直接跑到指定版本)。将来每加一条,就同时把
-// CurrentVersion +1。缺失的步骤视为无操作(只升版本号)。
+// v1 → v2:Monitor 增加 certCheck / certExpiryDays(HTTP(S) 证书到期监控)。
+// 缺字段回落默认由导入侧负责(见 configMonitorReq 的 boolValue/intValue),故这一步
+// 无需改写内容,只推进版本号 —— 但机制必须在,且被单测覆盖(migrateTo)。
+//
+// 将来每加一条,就同时把 CurrentVersion +1。缺失的步骤视为无操作(只升版本号)。
 var migrations = map[int]func(*File) error{}
 
 // Migrate 把文件逐级升到 CurrentVersion。

@@ -99,6 +99,10 @@ CREATE TABLE IF NOT EXISTS monitors (
   expect_contains      TEXT,
   expect_not_contains  TEXT,
   allow_insecure_tls   INTEGER NOT NULL DEFAULT 0,
+  -- 证书到期监控(仅 HTTP(S) 类型生效):cert_check=1 时,目标证书剩余有效期低于
+  -- cert_expiry_days 天即告警(默认勾选、默认 7 天;其余类型由 API 归一化为 0)。
+  cert_check           INTEGER NOT NULL DEFAULT 1,
+  cert_expiry_days     INTEGER NOT NULL DEFAULT 7,
   invert_mode          INTEGER NOT NULL DEFAULT 0,
   -- ip_version 是探测使用的 IP 协议族:'' / 'auto' = 系统默认,'ipv4' / 'ipv6' = 强制该族。
   -- 只作用于节点到目标那一段,与节点↔Dashboard 的长连接无关。
@@ -201,6 +205,11 @@ CREATE TABLE IF NOT EXISTS monitor_states (
   last_success_rate REAL NOT NULL DEFAULT 0,
   -- 最近一轮的平均下载速度(KB/s,仅下载速度监控;其余类型为 0)。
   last_speed_kbps   REAL NOT NULL DEFAULT 0,
+  -- 证书到期提醒状态机(仅 HTTP(S) 且开启证书监控):'' = 尚无观测/不适用,
+  -- OK = 剩余天数不低于阈值,EXPIRING = 已低于阈值(告警中)。与 alert_state 相互独立。
+  cert_state        TEXT NOT NULL DEFAULT '',
+  -- 最近一次观测到的证书到期时间(Unix 秒;0 = 无观测:明文 HTTP / TLS 失败)。
+  last_cert_not_after INTEGER NOT NULL DEFAULT 0,
   updated_at        INTEGER NOT NULL DEFAULT 0
 );
 

@@ -219,9 +219,29 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 			Error:          errMsg,
 			StartedAtUnix:  start.Unix(),
 			FinishedAtUnix: time.Now().Unix(),
+			// 证书到期时间(0 = 没观测到:明文 HTTP / TLS 失败 / 连接是复用的旧握手)。
+			// 取最终响应所属连接的叶子证书 —— 跟随重定向后就是"最终落在哪"那张。
+			CertNotAfterUnix: certNotAfterUnix(resp),
 		},
 		Detail: detail,
 	}, nil
+}
+
+// certNotAfterUnix 返回该响应所建连接上的 TLS 证书到期时间(Unix 秒);没有可用证书
+// 时返回 0。只读已经握手完成的连接状态,不额外发起任何请求或握手。
+//
+// 何时为空:明文 HTTP;TLS 握手失败(此时探测本身已判失败,证书无从谈起);
+// 以及极少数兜底场景(自定义 RoundTripper 不填 resp.TLS) —— 一律按"无观测"处理,
+// Dashboard 侧据此跳过证书判定而不是清空已有状态。
+func certNotAfterUnix(resp *http.Response) int64 {
+	if resp == nil || resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 {
+		return 0
+	}
+	leaf := resp.TLS.PeerCertificates[0]
+	if leaf == nil || leaf.NotAfter.IsZero() {
+		return 0
+	}
+	return leaf.NotAfter.Unix()
 }
 
 // headerMap 把响应头摊平成可 JSON 序列化的字符串表(多值合并,顺序保持原样)。

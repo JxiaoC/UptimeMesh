@@ -420,9 +420,15 @@ func configMonitorReq(entry configfile.Monitor, req configImportReq,
 		JSONPath:      entry.JSONPath, JSONPathOperator: entry.JSONPathOperator,
 		ExpectedValue: entry.JSONAssertExpected,
 		TargetHost:    entry.TargetHost, Port: entry.Port, SpeedUnit: entry.SpeedUnit,
+		// 证书到期监控:老版本配置文件没有这两项,回落默认(勾选 + 7 天,与新建一致);
+		// 显式写了则按文件取值(applyCertConfig 里统一校验与归一化)。
+		CertExpiryDays: intValue(entry.CertExpiryDays, DefaultCertExpiryDays),
 		// 指派:节点 ID 属于各实例,一律用导入表单的值;文件里的 assignMode 只作记录。
 		AssignMode: req.AssignMode, AgentIds: req.AssignedAgentIds, ExcludeIds: req.ExcludedAgentIds,
 	}
+	// CertCheck 用指针:文件里没写 ⇒ nil ⇒ 按勾选处理(boolValue 的默认 true 语义)。
+	certCheck := boolValue(entry.CertCheck, true)
+	mr.CertCheck = &certCheck
 	// 通知渠道的 ID 在这里还定不下来(将要新建的渠道此刻没有 ID),由
 	// applyChannels / applyMonitors 建好后按名字回填 —— 计划阶段只负责剔除无效引用。
 	// push 上报令牌:能沿用就沿用(已部署的上报脚本不用改指向),冲突则另生成一个。

@@ -230,6 +230,8 @@ func testResultView(agent *store.Agent, m *store.Monitor, res *protocol.ProbeTes
 	// 下载速度监控的测试结果要带上测得的平均速度与字节数(弹窗展示"有多快")。
 	view["speedKbps"] = round2(res.SpeedKbps)
 	view["bytes"] = res.Bytes
+	// 证书观测(仅 HTTP(S) 且节点回报时非 0):测试面板当场显示"这张证书还有几天到期"。
+	view["certNotAfterUnix"] = res.CertNotAfterUnix
 	if d := res.Detail; d != nil {
 		view["request"] = g.Map{
 			"method": d.Method, "url": d.URL, "headers": d.Headers,

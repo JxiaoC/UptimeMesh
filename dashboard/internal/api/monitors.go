@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
@@ -37,6 +38,10 @@ type monitorReq struct {
 	Contains          []string `json:"expectContains"`
 	NotContains       []string `json:"expectNotContains"`
 	AllowInsecure     bool     `json:"allowInsecureTLS"`
+	// 证书到期监控(仅 HTTP(S) 生效):CertCheck 默认勾选,CertExpiryDays 默认 7 天。
+	// 用指针以区分「没传」(老客户端/导入缺字段 ⇒ 取默认)与「显式传 false」(用户关掉)。
+	CertCheck      *bool `json:"certCheck"`
+	CertExpiryDays int   `json:"certExpiryDays"`
 	// JSON 断言(与 UptimeKuma 的 JSON 查询同语义):JSONata 表达式取值 → 转字符串与期望值比较。
 	JSONPath         string `json:"jsonPath"`
 	JSONPathOperator string `json:"jsonPathOperator"`
@@ -207,6 +212,10 @@ func (req *monitorReq) validate(ctx context.Context, st *store.Store) (*store.Mo
 			m.PushToken = token
 		}
 	}
+	// 证书到期监控:只有 HTTP(S) 生效,其余类型归一化为关闭(见 applyCertConfig)。
+	if err := applyCertConfig(m, req); err != nil {
+		return nil, err
+	}
 	// 指派节点必须都是已批准节点。
 	for _, sid := range m.AssignedAgentIds {
 		oid, err := store.IDFromHex(sid)
@@ -224,6 +233,42 @@ func (req *monitorReq) validate(ctx context.Context, st *store.Store) (*store.Mo
 // maxSpeedThreshold 是下载速度阈值的上限(用配置单位表示):只是防呆上限
 // (例如把字节数当速度填进来),不做量纲校验。
 const maxSpeedThreshold = 1 << 30
+
+// 证书到期监控的默认与边界:新建默认勾选、默认 7 天,阈值区间 1~365 天。
+// 上限 365 与「原始结果保留」的上限同量级:再长对告警没有意义(证书最长一般也就 1 年)。
+const (
+	DefaultCertExpiryDays = 7
+	MinCertExpiryDays     = 1
+	MaxCertExpiryDays     = 365
+)
+
+// applyCertConfig 归一化证书到期监控配置(仅 http 类型生效,见 spec)。
+//
+// 默认值:req.CertCheck 为 nil(老客户端/导入缺字段)⇒ 勾选;天数为 0/负 ⇒ 默认 7。
+// 非 http 类型一律关闭并清零 —— 与 push 清空 ipVersion 同款:配置项对它无意义,
+// 不留一个看着生效、实际不生效的值(探测侧也根本不下发这个字段)。
+func applyCertConfig(m *store.Monitor, req *monitorReq) error {
+	if m.Type != checkconfig.TypeHTTP {
+		m.CertCheck, m.CertExpiryDays = false, 0
+		return nil
+	}
+	m.CertCheck = req.CertCheck == nil || *req.CertCheck
+	if !m.CertCheck {
+		// 关掉时天数一并清零:接口里不必回一个"关着但记着 30 天"的歧义值;
+		// 重新勾选时前端会给回默认值。
+		m.CertExpiryDays = 0
+		return nil
+	}
+	days := req.CertExpiryDays
+	if days <= 0 {
+		days = DefaultCertExpiryDays
+	}
+	if days < MinCertExpiryDays || days > MaxCertExpiryDays {
+		return fmt.Errorf("证书到期提醒天数须在 %d~%d 之间", MinCertExpiryDays, MaxCertExpiryDays)
+	}
+	m.CertExpiryDays = days
+	return nil
+}
 
 // validateRequestTarget 校验 HTTP 与下载速度监控共用的**请求侧**配置:
 // URL(必须是 http(s))、方法白名单、请求头、请求体、忽略证书校验。
@@ -387,6 +432,10 @@ func (a *API) listMonitors(r *ghttp.Request) {
 			v["alertState"] = store.MonitorUP
 			v["consecutiveBreaches"] = 0
 		}
+		// 证书状态(仅 http + 开启证书监控时有观测):列表页的证书警示标签用它。
+		for k, val := range certView(m, states[m.ID.Hex()]) {
+			v[k] = val
+		}
 		rows = append(rows, monitorRow{view: v, rank: monitorStateRank(state)})
 	}
 	// 故障优先:DOWN 在最前,其次是未知/等待上报、正常,暂停的排最后。
@@ -531,6 +580,20 @@ func DisplayState(m *store.Monitor, st *store.MonitorState) string {
 	return st.AlertState
 }
 
+// certView 组装证书状态的展示字段(仅 http 且开启了证书监控时给值,其余为 nil/空)。
+// 列表页据此在监控名后挂一个「证书 N 天」警示标签;详情页据此显示到期信息。
+// certDays 是剩余天数(负数 = 已过期),notAfter 是服务端本地时区文本。
+func certView(m *store.Monitor, st *store.MonitorState) g.Map {
+	if !m.CertCheck || st == nil || st.LastCertNotAfter.IsZero() {
+		return nil
+	}
+	return g.Map{
+		"certState":    st.CertState,
+		"certDays":     alert.CertDaysRemaining(st.LastCertNotAfter, time.Now()),
+		"certNotAfter": fmtTime(st.LastCertNotAfter),
+	}
+}
+
 func monitorView(m *store.Monitor) g.Map {
 	return g.Map{
 		"id": m.ID.Hex(), "type": m.Type, "name": m.Name, "group": m.Group, "enabled": m.Enabled,
@@ -540,7 +603,10 @@ func monitorView(m *store.Monitor) g.Map {
 		"expectStatusSpecs": expectStatusSpecs(m),
 		"expectStatusCodes": m.ExpectStatusCodes,
 		"expectContains":    m.ExpectContains, "expectNotContains": m.ExpectNotContains,
-		"allowInsecureTLS":   m.AllowInsecureTLS,
+		"allowInsecureTLS": m.AllowInsecureTLS,
+		// 证书到期监控(仅 http 有值):前端表单回显与列表证书标签门控都用它。
+		"certCheck":          m.CertCheck,
+		"certExpiryDays":     m.CertExpiryDays,
 		"invertMode":         m.InvertMode,
 		"ipVersion":          m.IPVersion,
 		"jsonPath":           m.JsonPath,
@@ -610,7 +676,14 @@ func (a *API) getMonitor(r *ghttp.Request) {
 		r.Response.WriteJsonExit(g.Map{"code": 404, "message": "监控不存在"})
 		return
 	}
-	r.Response.WriteJsonExit(g.Map{"code": 0, "data": monitorView(m)})
+	view := monitorView(m)
+	// 证书状态是**运行时观测**(存在 monitor_states),不是配置,故单独查一次:
+	// 详情页据此显示证书到期标签,与 GET /monitors 一行的口径一致。
+	st, _, _ := a.Store.GetMonitorState(r.Context(), m.ID)
+	for k, val := range certView(m, st) {
+		view[k] = val
+	}
+	r.Response.WriteJsonExit(g.Map{"code": 0, "data": view})
 }
 
 func (a *API) createMonitor(r *ghttp.Request) {

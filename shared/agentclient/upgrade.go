@@ -28,8 +28,10 @@ const (
 // (Windows:运行中的可执行文件被系统占用)就不声明,Dashboard 据此不提供一键升级;
 // 「测试」所有平台都支持,一律声明。老节点不带这个能力,页面就不给它发 probe_test
 // (它不认识该帧,只会静默忽略,页面只能干等超时)。
+// cert_info 同理:声明本节点会在 HTTP(S) 结果里回报证书到期时间;老节点恒不回报,
+// 证书监控在它们身上静默失效,表单要据能力协商提示用户升级(见 AGENTS.md「Agent 版本号」)。
 func capabilities() []string {
-	caps := []string{protocol.CapProbeTest}
+	caps := []string{protocol.CapProbeTest, protocol.CapCertInfo}
 	if selfUpgradeSupported() {
 		caps = append(caps, protocol.CapSelfUpgrade)
 	}

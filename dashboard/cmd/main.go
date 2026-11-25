@@ -113,6 +113,12 @@ func main() {
 			app.BroadcastMonitorFlipped(m, ev, agg, monState)
 		}
 	}
+	// 证书到期提醒翻转(CERT_EXPIRING/CERT_RENEWED):与可用率告警相互独立的一维,
+	// 各发各的通知与推送。推送字节与 monitor_flipped 同源(列表页证书标签就地更新)。
+	sched.OnCertEvent = func(ctx context.Context, m *store.Monitor, ev alert.CertEvent, monState *store.MonitorState) {
+		n.EmitCertEvent(ctx, m, ev)
+		app.BroadcastCertEvent(m, ev, monState)
+	}
 	go sched.Run(ctx)
 	retention.New(st).Start(ctx)
 

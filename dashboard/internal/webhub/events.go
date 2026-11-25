@@ -24,6 +24,9 @@ const (
 	// 需要它,别的页面不该跟着收上万格色块。之后的新轮次仍由 EvRoundFinalized
 	// 增量追加(见 api.pushMonitorStrips)。
 	EvMonitorStrips = "monitor_strips"
+	// EvCertFlipped 是证书到期提醒状态翻转(CERT_EXPIRING/CERT_RENEWED):列表页据此
+	// 就地更新监控名后的证书标签,详情页刷新证书状态,不必等下一次配置对齐。
+	EvCertFlipped = "cert_flipped"
 )
 
 // ReqMonitorStrips 是浏览器请求状态条快照的帧类型(与回帧同名,见 Hub.handle)。
@@ -135,6 +138,22 @@ type AgentChangedData struct {
 	AgentID string `json:"agentId"`
 	Name    string `json:"name"`
 	Online  bool   `json:"online"`
+}
+
+// CertFlippedData 证书到期提醒状态翻转。载荷带够列表页就地更新监控名后证书标签所需的
+// 字段(与 monitor_changed 一行的 certXxx 字段同口径),详情页也可据此刷新证书状态。
+type CertFlippedData struct {
+	MonitorID string `json:"monitorId"`
+	Name      string `json:"name"`
+	// CertState 是翻转后的状态(OK | EXPIRING)。
+	CertState string `json:"certState"`
+	// CertDays 是剩余天数(负 = 已过期);CertNotAfter 是到期时间(服务端本地时区文本)。
+	CertDays     int    `json:"certDays"`
+	CertNotAfter string `json:"certNotAfter"`
+	// CertThreshold 是监控配置的提醒阈值天数。
+	CertThreshold int `json:"certThreshold"`
+	// Event 是本次翻转的事件类型(CERT_EXPIRING | CERT_RENEWED)。
+	Event string `json:"event"`
 }
 
 // MonitorsChangedData 批量暂停/恢复:每项与 GET /monitors 的一行同构,但**不含

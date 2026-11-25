@@ -47,6 +47,9 @@ type agentView struct {
 	IPv6Available *bool `json:"ipv6Available"`
 	// OfflineNotify 掉线推送开关(节点级,见 internal/agentnotify)。
 	OfflineNotify bool `json:"offlineNotify"`
+	// CertInfo 表示节点会在 HTTP(S) 结果里回报证书到期时间(protocol.CapCertInfo)。
+	// 老版本节点不回报,证书监控在它们身上静默失效 —— 监控表单据此提示用户升级。
+	CertInfo bool `json:"certInfo"`
 }
 
 // listAgents 支持 ?status=pending|approved|revoked 过滤;默认返回全部未删除节点。
@@ -142,6 +145,7 @@ func (a *API) toView(ctx context.Context, ag *store.Agent) agentView {
 		IPv4Available: ag.IPv4Available,
 		IPv6Available: ag.IPv6Available,
 		OfflineNotify: ag.OfflineNotify,
+		CertInfo:      ag.Supports(protocol.CapCertInfo),
 	}
 }
 

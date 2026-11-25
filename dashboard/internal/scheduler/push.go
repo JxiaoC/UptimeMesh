@@ -98,7 +98,7 @@ func (s *Scheduler) pushRound(ctx context.Context, m *store.Monitor, ok bool, la
 	// 外部上报没有"下发"这一步:样本由上报方直接送来,等价于任务已交到手上
 	// (不标这一下,定稿会把它当成"从未下发"的缺样)。
 	flight.MarkDispatched(PushAgentID)
-	if !flight.AddResult(PushAgentID, ok, latencyMs, 0, pushErr) {
+	if !flight.AddResult(PushAgentID, ok, latencyMs, 0, pushErr, 0) {
 		return
 	}
 	res := &store.CheckResult{

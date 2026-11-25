@@ -33,7 +33,10 @@ func ExecuteTest(ctx context.Context, monitorType string, check json.RawMessage)
 			LatencyMs:  run.Result.LatencyMs,
 			HTTPStatus: run.Result.HTTPStatus,
 			Error:      run.Result.Error,
-			Detail:     run.Detail,
+			// 证书到期时间随测试结果回传:弹窗里当场就能看到"这张证书还有几天到期",
+			// 不必等一轮真实探测(0 = 无观测,明文 HTTP 或 TLS 握手失败)。
+			CertNotAfterUnix: run.Result.CertNotAfterUnix,
+			Detail:           run.Detail,
 		}
 	}
 	// 下载速度监控:测试同样真下载一遍(与轮次同一个 runDownload),并把测得的

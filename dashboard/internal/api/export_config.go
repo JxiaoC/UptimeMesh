@@ -170,6 +170,9 @@ func monitorEntry(m *store.Monitor) configfile.Monitor {
 		entry.ExpectNotContains = m.ExpectNotContains
 		entry.JSONPath, entry.JSONPathOperator = m.JsonPath, m.JsonPathOperator
 		entry.JSONAssertExpected = m.JsonAssertExpect
+		// 证书到期监控也只对 http 有意义(理由同上:其余类型导出是永不生效的配置)。
+		certCheck, certDays := m.CertCheck, m.CertExpiryDays
+		entry.CertCheck, entry.CertExpiryDays = &certCheck, &certDays
 	}
 	return entry
 }

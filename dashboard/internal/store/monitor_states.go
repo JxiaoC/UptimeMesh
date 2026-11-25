@@ -12,6 +12,14 @@ const (
 	MonitorDOWN = "DOWN"
 )
 
+// 证书到期提醒状态(certState,与 alertState 相互独立):
+// "" = 尚无观测或不适用;OK = 剩余天数不低于阈值;EXPIRING = 已低于阈值(提醒中)。
+const (
+	CertStateUnknown  = ""
+	CertStateOK       = "OK"
+	CertStateExpiring = "EXPIRING"
+)
+
 // MonitorState 是监控的告警状态机持久化。ID 用 monitor 的 hex。
 // LastRoundState 记录最近定稿轮次状态(CLOSED|UNKNOWN),供 UI 派生展示:
 // 暂停→灰、最近轮 UNKNOWN→UNKNOWN、否则 UP/DOWN。
@@ -22,23 +30,29 @@ type MonitorState struct {
 	LastRoundState  string  `json:"lastRoundState"`
 	LastSuccessRate float64 `json:"lastSuccessRate"`
 	// LastSpeedKbps 是最近一轮的平均下载速度(KB/s,仅下载速度监控;其余类型为 0)。
-	LastSpeedKbps float64   `json:"lastSpeedKbps"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	LastSpeedKbps float64 `json:"lastSpeedKbps"`
+	// CertState 是证书到期提醒状态(见 CertStateXxx);LastCertNotAfter 是最近观测到的
+	// 证书到期时间(零值 = 无观测:明文 HTTP / TLS 失败 / 未开启证书监控)。
+	CertState        string    `json:"certState,omitempty"`
+	LastCertNotAfter time.Time `json:"lastCertNotAfter,omitempty"`
+	UpdatedAt        time.Time `json:"updatedAt"`
 }
 
 const monitorStateCols = `id, alert_state, consecutive, last_round_state, last_success_rate,
-	last_speed_kbps, updated_at`
+	last_speed_kbps, cert_state, last_cert_not_after, updated_at`
 
 func scanMonitorState(row interface{ Scan(...any) error }) (*MonitorState, error) {
 	var (
-		st        MonitorState
-		updatedAt int64
+		st               MonitorState
+		updatedAt        int64
+		lastCertNotAfter int64
 	)
 	err := row.Scan(&st.ID, &st.AlertState, &st.Consecutive, &st.LastRoundState,
-		&st.LastSuccessRate, &st.LastSpeedKbps, &updatedAt)
+		&st.LastSuccessRate, &st.LastSpeedKbps, &st.CertState, &lastCertNotAfter, &updatedAt)
 	if err != nil {
 		return nil, normalizeErr(err)
 	}
+	st.LastCertNotAfter = fromUnixSec(lastCertNotAfter)
 	st.UpdatedAt = fromUnixSec(updatedAt)
 	return &st, nil
 }
@@ -61,13 +75,16 @@ func (s *Store) GetMonitorState(ctx context.Context, monitorID ID) (*MonitorStat
 func (s *Store) PutMonitorState(ctx context.Context, st *MonitorState) error {
 	st.UpdatedAt = time.Now()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO monitor_states (`+monitorStateCols+`)
-		VALUES (?,?,?,?,?,?,?)
+		VALUES (?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET alert_state=excluded.alert_state,
 			consecutive=excluded.consecutive, last_round_state=excluded.last_round_state,
 			last_success_rate=excluded.last_success_rate,
-			last_speed_kbps=excluded.last_speed_kbps, updated_at=excluded.updated_at`,
+			last_speed_kbps=excluded.last_speed_kbps,
+			cert_state=excluded.cert_state,
+			last_cert_not_after=excluded.last_cert_not_after,
+			updated_at=excluded.updated_at`,
 		st.ID, st.AlertState, st.Consecutive, st.LastRoundState, st.LastSuccessRate,
-		st.LastSpeedKbps, unixSec(st.UpdatedAt))
+		st.LastSpeedKbps, st.CertState, unixSec(st.LastCertNotAfter), unixSec(st.UpdatedAt))
 	return normalizeErr(err)
 }
 

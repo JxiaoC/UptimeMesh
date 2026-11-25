@@ -12,15 +12,21 @@ import (
 // DOWN/UP 是监控告警的翻转事件;AGENT_DOWN/AGENT_UP 是节点(Agent)掉线/恢复上线
 // 事件(见 internal/agentnotify),与监控事件共用一套渠道、模板与投递记录。
 const (
-	EventDown      = "DOWN"        // 触发告警
-	EventUp        = "UP"          // 恢复正常
-	EventTest      = "TEST"        // 渠道测试发送
-	EventAgentDown = "AGENT_DOWN"  // 节点掉线
-	EventAgentUp   = "AGENT_UP"    // 节点恢复上线
+	EventDown      = "DOWN"       // 触发告警
+	EventUp        = "UP"         // 恢复正常
+	EventTest      = "TEST"       // 渠道测试发送
+	EventAgentDown = "AGENT_DOWN" // 节点掉线
+	EventAgentUp   = "AGENT_UP"   // 节点恢复上线
+	// EventCertExpiring / EventCertRenewed 是 HTTP(S) 证书到期提醒的翻转事件
+	// (见 internal/alert.ApplyCert):与可用率告警(DOWN/UP)相互独立的一维,
+	// 共用同一套渠道、模板与投递记录。
+	EventCertExpiring = "CERT_EXPIRING" // 证书即将到期
+	EventCertRenewed  = "CERT_RENEWED"  // 证书提醒解除(续期/换证书后剩余天数回到阈值以上)
 )
 
 // Events 设置页展示顺序,也是允许配置的事件全集。
-var Events = []string{EventDown, EventUp, EventTest, EventAgentDown, EventAgentUp}
+var Events = []string{EventDown, EventUp, EventTest, EventAgentDown, EventAgentUp,
+	EventCertExpiring, EventCertRenewed}
 
 // Template 单条消息模板。标题与正文都可含 {{变量}} 占位符。
 type Template struct {
@@ -53,11 +59,17 @@ type Vars struct {
 	Duration string
 	// AgentID / AgentName / AgentPlatform / AgentIP 是节点事件(AGENT_DOWN/AGENT_UP)
 	// 专属变量:监控事件里渲染成空串。Platform 形如 "linux/amd64"。
-	AgentID      string
-	AgentName    string
+	AgentID       string
+	AgentName     string
 	AgentPlatform string
-	AgentIP      string
-	Timestamp    string
+	AgentIP       string
+	// CertDays / CertNotAfter / CertThreshold 是证书到期提醒事件
+	// (CERT_EXPIRING/CERT_RENEWED)专属变量:其余事件渲染成空串。
+	// CertDays 是剩余天数(向下取整,可为负 = 已过期),CertThreshold 是配置的提醒阈值天数。
+	CertDays      string
+	CertNotAfter  string
+	CertThreshold string
+	Timestamp     string
 }
 
 // Placeholders 支持的占位符名(不含花括号),供文档与前端提示复用。
@@ -65,6 +77,7 @@ var Placeholders = []string{
 	"monitorName", "monitorId", "monitorType", "url", "event", "successRate", "speed",
 	"agents", "errorCount", "duration", "timestamp",
 	"agentName", "agentId", "agentPlatform", "agentIP",
+	"certDays", "certNotAfter", "certThreshold",
 }
 
 // BodyPlaceholders 自定义 webhook 请求体模板可用占位符:
@@ -87,6 +100,8 @@ func SampleVars() Vars {
 		// 节点事件变量的示例值:设置页预览 AGENT_DOWN/AGENT_UP 模板时用。
 		AgentID: "6aa3eaea721b7851dac0d93e", AgentName: "北京-节点-01",
 		AgentPlatform: "linux/amd64", AgentIP: "203.0.113.7",
+		// 证书事件变量的示例值:设置页预览 CERT_EXPIRING/CERT_RENEWED 模板时用。
+		CertDays: "3", CertNotAfter: "2026-09-15 10:00:00", CertThreshold: "7",
 	}
 }
 
@@ -137,6 +152,21 @@ func Defaults() map[string]Template {
 			Content: "节点「{{agentName}}」已恢复上线。\n" +
 				"平台:{{agentPlatform}}\n来源 IP:{{agentIP}}\n" +
 				"离线持续时长:{{duration}}\n时间:{{timestamp}}",
+		},
+		// 证书到期提醒(见 internal/alert.ApplyCert):正文给出到期时间、剩余天数与阈值 ——
+		// "还有几天、什么时候到期、我的阈值是多少"这一句话里说全,值班的人不必回面板算。
+		EventCertExpiring: {
+			Title: "【证书到期】{{monitorName}}",
+			Content: "监控「{{monitorName}}」的 TLS 证书即将到期。\n" +
+				"类型:{{monitorType}}\n目标:{{url}}\n" +
+				"证书到期时间:{{certNotAfter}}\n" +
+				"剩余有效期:{{certDays}} 天(提醒阈值 {{certThreshold}} 天)\n时间:{{timestamp}}",
+		},
+		EventCertRenewed: {
+			Title: "【证书恢复】{{monitorName}}",
+			Content: "监控「{{monitorName}}」的证书到期提醒已解除(剩余 {{certDays}} 天,已不低于阈值 {{certThreshold}} 天)。\n" +
+				"类型:{{monitorType}}\n目标:{{url}}\n" +
+				"证书到期时间:{{certNotAfter}}\n时间:{{timestamp}}",
 		},
 	}
 }
@@ -226,6 +256,9 @@ func Render(t Template, v Vars) Template {
 		"{{agentName}}", v.AgentName,
 		"{{agentPlatform}}", v.AgentPlatform,
 		"{{agentIP}}", v.AgentIP,
+		"{{certDays}}", v.CertDays,
+		"{{certNotAfter}}", v.CertNotAfter,
+		"{{certThreshold}}", v.CertThreshold,
 	)
 	return Template{Title: r.Replace(t.Title), Content: r.Replace(t.Content)}
 }
@@ -251,6 +284,9 @@ func RenderBody(body string, v Vars, title, content string) string {
 		"{{agentName}}", jsonEscape(v.AgentName),
 		"{{agentPlatform}}", jsonEscape(v.AgentPlatform),
 		"{{agentIP}}", jsonEscape(v.AgentIP),
+		"{{certDays}}", jsonEscape(v.CertDays),
+		"{{certNotAfter}}", jsonEscape(v.CertNotAfter),
+		"{{certThreshold}}", jsonEscape(v.CertThreshold),
 		"{{title}}", jsonEscape(title),
 		"{{content}}", jsonEscape(content),
 	).Replace(body)

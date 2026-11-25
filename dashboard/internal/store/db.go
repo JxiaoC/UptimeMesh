@@ -239,6 +239,13 @@ var columnMigrations = []columnMigration{
 	{table: TableAgents, column: "offline_notify", ddl: "offline_notify INTEGER NOT NULL DEFAULT 1"},
 	{table: TableChannels, column: "agent_notify", ddl: "agent_notify INTEGER NOT NULL DEFAULT 1"},
 	{table: TableSettings, column: "agent_offline_notify_seconds", ddl: "agent_offline_notify_seconds INTEGER NOT NULL DEFAULT 60"},
+	// HTTP(S) 证书到期监控(见 .scratch/cert-monitor/spec.md):存量监控补出来是
+	// 勾选 + 7 天 —— 与新建默认一致,升级即获得该能力(非 http 类型由 API 归一化关闭)。
+	{table: TableMonitors, column: "cert_check", ddl: "cert_check INTEGER NOT NULL DEFAULT 1"},
+	{table: TableMonitors, column: "cert_expiry_days", ddl: "cert_expiry_days INTEGER NOT NULL DEFAULT 7"},
+	// 证书提醒状态机与最近观测到期时间(0 / '' = 尚无观测,读出时不起作用)。
+	{table: TableMonitorStates, column: "cert_state", ddl: "cert_state TEXT NOT NULL DEFAULT ''"},
+	{table: TableMonitorStates, column: "last_cert_not_after", ddl: "last_cert_not_after INTEGER NOT NULL DEFAULT 0"},
 }
 
 // postMigrationUpdates 是依赖"新增列"的幂等数据回填,必须在补列之后、
@@ -256,6 +263,11 @@ var postMigrationUpdates = []string{
 	// 等用户编辑监控才发现。条件幂等:跑过一次之后就没有任何行再满足它。
 	fmt.Sprintf(`UPDATE monitors SET threshold = %d WHERE type = 'push' AND threshold <> %d`,
 		PushThreshold, PushThreshold),
+	// 证书监控只对 HTTP(S) 有意义:存量库补列时非 http 类型也会拿到 cert_check=1 的
+	// 默认值(与新建默认一致),这里统一关掉,免得接口里给 ping/tcp/push/download
+	// 返回一个看着生效、实际不生效的配置(条件幂等:跑过一次后没有行再满足)。
+	`UPDATE monitors SET cert_check = 0, cert_expiry_days = 0
+		WHERE type <> 'http' AND (cert_check <> 0 OR cert_expiry_days <> 0)`,
 }
 
 // postMigrationStatements 是依赖"新增列"的幂等 DDL,必须在 applyColumnMigrations

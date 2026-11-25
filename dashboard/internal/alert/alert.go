@@ -8,7 +8,10 @@
 // (见 .scratch/download-speed-monitor/spec.md)。
 package alert
 
-import "time"
+import (
+	"math"
+	"time"
+)
 
 // RoundOutcome 定稿轮次对状态机的输入。
 type RoundOutcome struct {
@@ -61,7 +64,76 @@ type Event struct {
 const (
 	EventDown = "DOWN"
 	EventUp   = "UP"
+	// EventCertExpiring / EventCertRenewed 是证书到期提醒的翻转事件(见 ApplyCert):
+	// 与可用率告警(DOWN/UP)相互独立的一维,共用同一套渠道与投递记录。
+	EventCertExpiring = "CERT_EXPIRING"
+	EventCertRenewed  = "CERT_RENEWED"
 )
+
+// 证书到期提醒状态(与 store.CertStateXxx 同值;alert 包不认识存储,故就地重复)。
+const (
+	CertUnknown  = ""
+	CertOK       = "OK"
+	CertExpiring = "EXPIRING"
+)
+
+// CertEvent 证书提醒状态翻转事件(仅翻转时产生)。
+type CertEvent struct {
+	Type string // CERT_EXPIRING | CERT_RENEWED
+	// NotAfter 是触发翻转时观测到的证书到期时间;Days 是其距当时的剩余天数
+	// (向下取整,可为负)。
+	NotAfter time.Time
+	Days     int
+	// ThresholdDays 是监控配置的提醒阈值(天),渲染进通知正文。
+	ThresholdDays int
+}
+
+// CertDaysRemaining 证书剩余天数(**向下取整**)。notAfter 为零值时返回 0。
+// 判定与展示共用它:floor 之后同一个数既用来比较阈值也用来写通知,两处不会互相矛盾。
+//
+// 必须用 math.Floor 而不是 int() 截断:刚过期几小时时 Sub 为负、除以 24 落在 (-1,0),
+// int() 会截成 0(显示"证书 0 天"),只有 floor 才是 -1("已过期")。前端展示也用
+// Math.floor,两边口径一致。
+func CertDaysRemaining(notAfter, now time.Time) int {
+	if notAfter.IsZero() {
+		return 0
+	}
+	return int(math.Floor(notAfter.Sub(now).Hours() / 24))
+}
+
+// ApplyCert 推进证书到期提醒状态机。证书剩余天数是**单调递减的慢信号**,故与
+// Apply(可用率)不同:不需要连续轮数去抖,跨过阈值即翻转。
+//
+// 返回新状态与翻转事件(无翻转则为 nil):
+//
+//	无观测(notAfter 零值) ⇒ 原样返回、不产生事件(明文 HTTP / TLS 失败 / 未开启);
+//	阈值 ≤ 0              ⇒ 同上(证书监控被关掉时不动状态);
+//	首次观测到即将到期     ⇒ 立即告警("" → EXPIRING 也算翻转)—— 本就是该提醒的事;
+//	首次观测到尚未到期     ⇒ 静默建立基线("" → OK,不发"恢复"通知,因为没在提醒中);
+//	其余                  ⇒ 仅在 OK ↔ EXPIRING 真翻转时产生事件,避免每轮刷屏。
+func ApplyCert(prevState string, notAfter, now time.Time, thresholdDays int) (string, *CertEvent) {
+	if thresholdDays <= 0 || notAfter.IsZero() {
+		return prevState, nil
+	}
+	days := CertDaysRemaining(notAfter, now)
+	want := CertOK
+	if days < thresholdDays {
+		want = CertExpiring
+	}
+	if prevState == want {
+		return prevState, nil // 状态未变:不重复提醒
+	}
+	// 事件只在"原本已有基线且基线变了"时产生:"" → OK 是建立基线,不是恢复;
+	// "" → EXPIRING 是首次观测就已到期,必须立刻提醒(不能因为"没有上一状态"而漏掉)。
+	evType := EventCertExpiring
+	if want == CertOK {
+		if prevState == CertUnknown {
+			return want, nil // 首次观测到正常:静默建立基线
+		}
+		evType = EventCertRenewed
+	}
+	return want, &CertEvent{Type: evType, NotAfter: notAfter, Days: days, ThresholdDays: thresholdDays}
+}
 
 // Apply 输入一轮定稿结果,返回新状态与翻转事件(无翻转则 event=nil)。
 // consecutiveN 须 >=1(监控配置校验保证)。

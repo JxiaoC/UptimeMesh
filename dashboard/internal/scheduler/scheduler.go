@@ -69,6 +69,11 @@ type Scheduler struct {
 	// 那条状态变动记录的身份(ev.RoundID/FromState/ChangedAt —— 调度器回填,
 	// 浏览器据此把一行插进总览的变动流水,不必再拉接口)。
 	OnRoundFinalized func(ctx context.Context, m *store.Monitor, agg Aggregation, ev *alert.Event, st *store.MonitorState)
+
+	// OnCertEvent 证书到期提醒状态翻转时回调(见 alert.ApplyCert)。与 OnRoundFinalized
+	// 分开而不是塞进 ev:证书与可用率是相互独立的两维,同一次定稿可能只有证书翻转、
+	// 也可能两者都翻(两个回调各发各的通知与推送)。
+	OnCertEvent func(ctx context.Context, m *store.Monitor, ev alert.CertEvent, st *store.MonitorState)
 }
 
 // New 默认 1s tick;测试可缩短。
@@ -517,7 +522,8 @@ func (s *Scheduler) handleResult(ctx context.Context, agentID store.ID, p protoc
 		res.ScheduledAt = flight.Spec.ScheduledAt
 	}
 
-	if flight != nil && flight.AddResult(agentID.Hex(), p.OK, p.LatencyMs, p.SpeedKbps, p.Error) {
+	if flight != nil && flight.AddResult(agentID.Hex(), p.OK, p.LatencyMs, p.SpeedKbps, p.Error,
+		p.CertNotAfterUnix) {
 		// 按时结果:入库后如果这轮所有节点都回来了,提前定稿。
 		if err := s.st.InsertResult(ctx, res); err != nil {
 			g.Log().Errorf(ctx, "结果入库失败: %v", err)
@@ -637,6 +643,24 @@ func (s *Scheduler) applyAlert(ctx context.Context, spec RoundSpec, agg Aggregat
 		cur.LastSuccessRate = agg.SuccessRate
 		cur.LastSpeedKbps = agg.AvgSpeedKbps()
 	}
+	// 证书到期提醒:与可用率是相互独立的一维,同一份状态里各存各的(见 alert.ApplyCert)。
+	// 只对"开启了证书监控的 http 监控"推进 —— 其余类型 agg.CertNotAfter 恒为零值,
+	// ApplyCert 会原样返回。有观测才更新 last_cert_not_after:一次 TLS 失败不该把上一次
+	// 观测到的到期时间抹成"未知"(那会让页面上的证书信息闪断)。
+	var certEv *alert.CertEvent
+	if m.CertCheck {
+		if !agg.CertNotAfter.IsZero() {
+			cur.LastCertNotAfter = agg.CertNotAfter
+		}
+		if newState, cev := alert.ApplyCert(cur.CertState, cur.LastCertNotAfter,
+			time.Now(), m.CertExpiryDays); cev != nil || newState != cur.CertState {
+			cur.CertState = newState
+			certEv = cev
+		}
+	} else if cur.CertState != "" || !cur.LastCertNotAfter.IsZero() {
+		// 证书监控被关掉(或类型改成非 http):清掉残留状态,免得旧的 EXPIRING 一直挂在页面上。
+		cur.CertState, cur.LastCertNotAfter = "", time.Time{}
+	}
 	if err := s.st.PutMonitorState(ctx, cur); err != nil {
 		g.Log().Errorf(ctx, "写监控状态失败: %v", err)
 		return
@@ -668,6 +692,10 @@ func (s *Scheduler) applyAlert(ctx context.Context, spec RoundSpec, agg Aggregat
 	}
 	if s.OnRoundFinalized != nil {
 		s.OnRoundFinalized(ctx, m, agg, ev, cur)
+	}
+	// 证书事件独立回调(在状态落库之后,浏览器刷新时新状态已经可查)。
+	if certEv != nil && s.OnCertEvent != nil {
+		s.OnCertEvent(ctx, m, *certEv, cur)
 	}
 }
 

@@ -52,11 +52,16 @@ type Payload struct {
 	Nodes []NodeStatus `json:"nodes,omitempty"`
 	// AgentID / AgentName / AgentPlatform / AgentIP 仅节点事件(AGENT_DOWN/AGENT_UP)有值,
 	// 其余事件为空 —— 接收端按 event 区分,不必回查 Dashboard 就知道是哪台机器。
-	AgentID      string `json:"agentId,omitempty"`
-	AgentName    string `json:"agentName,omitempty"`
+	AgentID       string `json:"agentId,omitempty"`
+	AgentName     string `json:"agentName,omitempty"`
 	AgentPlatform string `json:"agentPlatform,omitempty"`
-	AgentIP      string `json:"agentIP,omitempty"`
-	Timestamp    string `json:"timestamp"`
+	AgentIP       string `json:"agentIP,omitempty"`
+	// CertDays / CertNotAfter / CertThreshold 仅证书事件(CERT_EXPIRING/CERT_RENEWED)有值:
+	// 剩余天数、证书到期时间(服务端本地时区文本)与配置的提醒阈值天数。
+	CertDays      int    `json:"certDays,omitempty"`
+	CertNotAfter  string `json:"certNotAfter,omitempty"`
+	CertThreshold int    `json:"certThreshold,omitempty"`
+	Timestamp     string `json:"timestamp"`
 }
 
 // 节点明细的状态取值(进模板变量与结构化载荷,前端据此上色)。
@@ -212,6 +217,38 @@ func agentChannels(channels []*store.Channel) []*store.Channel {
 		}
 	}
 	return out
+}
+
+// EmitCertEvent 异步向监控勾选的渠道投递证书到期事件(CERT_EXPIRING/CERT_RENEWED)。
+//
+// 渠道选择与监控告警(DOWN/UP)完全同口径:按 Monitor.ChannelIds 勾选、叠加渠道的
+// Enabled 开关 —— 证书提醒本来就属于"这个监控的告警",不该另起一套路由。
+func (n *Notifier) EmitCertEvent(ctx context.Context, m *store.Monitor, ev alert.CertEvent) {
+	ts := time.Now().Format(time.RFC3339)
+	notAfter := ev.NotAfter.Format("2006-01-02 15:04:05")
+	vars := notifytmpl.Vars{
+		Event: ev.Type, MonitorID: m.ID.Hex(), MonitorName: m.Name,
+		MonitorType: strings.ToUpper(m.Type), URL: urlOf(m),
+		CertDays:      strconv.Itoa(ev.Days),
+		CertNotAfter:  notAfter,
+		CertThreshold: strconv.Itoa(ev.ThresholdDays),
+		Timestamp:     ts,
+	}
+	rendered := notifytmpl.Render(n.template(ctx, ev.Type, m.Type), vars)
+	p := Payload{
+		Event: ev.Type, Title: rendered.Title, Content: rendered.Content,
+		MonitorID: m.ID.Hex(), MonitorName: m.Name,
+		MonitorType: m.Type, URL: urlOf(m),
+		CertDays: ev.Days, CertNotAfter: notAfter, CertThreshold: ev.ThresholdDays,
+		Timestamp: ts,
+	}
+	active := enabledChannels(n.st.FindChannelsByIDs(ctx, m.ChannelIds))
+	// 与 EmitMonitorEvent 同一口径:勾选的渠道一个都不可用时留日志,别让"怎么没发出来"只能翻库。
+	if len(active) == 0 && len(m.ChannelIds) > 0 {
+		g.Log().Warningf(ctx, "监控 %s 勾选了 %d 个通知渠道,但没有一个可用(已禁用或已删除),本次 %s 通知未投递",
+			m.Name, len(m.ChannelIds), ev.Type)
+	}
+	n.dispatch(ctx, active, p)
 }
 
 // countDownAlerts 统计此刻仍处于报警状态的监控数,并给出模板变量 {{errorCount}} 的文本形式。
@@ -496,8 +533,28 @@ func channelBody(ch *store.Channel, p Payload) ([]byte, error) {
 		// ⇒ 渲染成空串,与 EmitMonitorEvent 的口径一致。
 		Duration:  durationText(p.DurationSec),
 		Timestamp: p.Timestamp,
+		// 证书事件变量(其余事件为空串):载荷里的数字照数字渲染,放到裸值位置也不破坏 JSON。
+		CertDays:      certDaysText(p),
+		CertNotAfter:  p.CertNotAfter,
+		CertThreshold: certThresholdText(p),
 	}
 	return []byte(notifytmpl.RenderBody(ch.BodyTemplate, v, p.Title, p.Content)), nil
+}
+
+// certDaysText 由载荷还原 {{certDays}} 的文本(仅证书事件有值;其余为空)。
+func certDaysText(p Payload) string {
+	if p.CertNotAfter == "" {
+		return ""
+	}
+	return strconv.Itoa(p.CertDays)
+}
+
+// certThresholdText 由载荷还原 {{certThreshold}} 的文本(仅证书事件有值;其余为空)。
+func certThresholdText(p Payload) string {
+	if p.CertNotAfter == "" {
+		return ""
+	}
+	return strconv.Itoa(p.CertThreshold)
 }
 
 // speedTextOf 由载荷还原 {{speed}} 的展示文本(下载速度监控才有;其余为空)。

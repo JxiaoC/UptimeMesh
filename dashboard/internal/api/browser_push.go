@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"time"
 
 	"github.com/gogf/gf/v2/frame/g"
 
@@ -188,6 +189,10 @@ func (a *API) monitorRowView(ctx context.Context, m *store.Monitor, withStrip bo
 		view["alertState"] = store.MonitorUP
 		view["consecutiveBreaches"] = 0
 	}
+	// 证书状态(仅 http + 开启证书监控时有观测):列表页证书标签 / 详情页都随它更新。
+	for k, val := range certView(m, st) {
+		view[k] = val
+	}
 	if withStrip {
 		// 格数与列表接口同源(后台设置「最近状态格数」,见 api.stripRoundsFor):
 		// 两处给不同的格数会让页面上的色块在保存后突然变多。
@@ -197,6 +202,35 @@ func (a *API) monitorRowView(ctx context.Context, m *store.Monitor, withStrip bo
 		}
 	}
 	return view
+}
+
+// BroadcastCertEvent 推送证书到期提醒状态翻转:列表页据此更新监控名后的证书标签,
+// 详情页刷新证书状态。剩余天数与到期时间从调度器给出的 event 与状态里取,
+// 与 GET /monitors 一行的 certDays/certNotAfter 同口径(同一个 alert.CertDaysRemaining)。
+func (a *API) BroadcastCertEvent(m *store.Monitor, ev alert.CertEvent, st *store.MonitorState) {
+	data := webhub.CertFlippedData{
+		MonitorID: m.ID.Hex(), Name: m.Name,
+		CertState:     evStateOf(ev),
+		CertDays:      ev.Days,
+		CertNotAfter:  fmtTime(ev.NotAfter),
+		CertThreshold: ev.ThresholdDays,
+		Event:         ev.Type,
+	}
+	// 状态里若有更新的观测(同一轮里已写入),以它为准 —— 与接口口径一致。
+	if st != nil && !st.LastCertNotAfter.IsZero() {
+		data.CertDays = alert.CertDaysRemaining(st.LastCertNotAfter, time.Now())
+		data.CertNotAfter = fmtTime(st.LastCertNotAfter)
+		data.CertState = st.CertState
+	}
+	a.broadcast(webhub.Event{Type: webhub.EvCertFlipped, Data: data})
+}
+
+// evStateOf 由证书事件类型推出翻转后的状态(与 store.CertStateXxx 同值)。
+func evStateOf(ev alert.CertEvent) string {
+	if ev.Type == alert.EventCertExpiring {
+		return alert.CertExpiring
+	}
+	return alert.CertOK
 }
 
 // thresholdOf 返回监控阈值的**比较单位**值:普通监控就是百分比阈值;

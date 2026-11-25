@@ -48,6 +48,12 @@ type Monitor struct {
 	ExpectContains    []string `json:"expectContains,omitempty"`
 	ExpectNotContains []string `json:"expectNotContains,omitempty"`
 	AllowInsecureTLS  bool     `json:"allowInsecureTLS,omitempty"`
+	// CertCheck 是 HTTP(S) 监控的证书到期监控开关(默认勾选);
+	// CertExpiryDays 是提醒阈值(天)。二者仅对 type == http 生效:其余类型在
+	// API 校验里被归一化为 false / 0(与 push 清空 ipVersion 同款,不留假配置)。
+	// 判定与通知见 internal/alert.ApplyCert 与 internal/notifier.EmitCertEvent。
+	CertCheck      bool `json:"certCheck,omitempty"`
+	CertExpiryDays int  `json:"certExpiryDays,omitempty"`
 	// InvertMode 反转模式:探测判定取反——探测失败算正常、探测成功算故障
 	// (UptimeKuma Upside Down Mode 语义)。只作用于判定层,本次成功率与告警
 	// 口径不变;语义与边界见 .scratch/invert-mode/spec.md。
@@ -103,9 +109,9 @@ const (
 
 const monitorCols = `id, type, name, group_name, enabled, period, timeout, threshold,
 	consecutive, url, method, headers, body, expect_status_specs, expect_status_codes,
-	expect_contains, expect_not_contains, allow_insecure_tls, invert_mode,
-	ip_version, json_path, json_path_operator, json_assert_expect, target_host, port, speed_unit,
-	push_token, last_push_at, assign_mode, assigned_agent_ids, excluded_agent_ids,
+	expect_contains, expect_not_contains, allow_insecure_tls, cert_check, cert_expiry_days,
+	invert_mode, ip_version, json_path, json_path_operator, json_assert_expect, target_host, port,
+	speed_unit, push_token, last_push_at, assign_mode, assigned_agent_ids, excluded_agent_ids,
 	channel_ids, created_at, updated_at`
 
 func scanMonitor(row interface{ Scan(...any) error }) (*Monitor, error) {
@@ -113,13 +119,14 @@ func scanMonitor(row interface{ Scan(...any) error }) (*Monitor, error) {
 		m                                            Monitor
 		headers, specs, codes, contains, notContains sql.NullString
 		assigned, excluded, channels                 sql.NullString
-		enabled, insecure, invert                    bool
-		lastPushAt                                   int64
+		enabled, insecure, invert, certCheck         bool
+		lastPushAt, certExpiryDays                   int64
 		createdAt, updatedAt                         int64
 	)
 	err := row.Scan(&m.ID, &m.Type, &m.Name, &m.Group, &enabled, &m.Period, &m.Timeout,
 		&m.Threshold, &m.Consecutive, &m.URL, &m.Method, &headers, &m.Body,
-		&specs, &codes, &contains, &notContains, &insecure, &invert, &m.IPVersion,
+		&specs, &codes, &contains, &notContains, &insecure, &certCheck, &certExpiryDays,
+		&invert, &m.IPVersion,
 		&m.JsonPath, &m.JsonPathOperator, &m.JsonAssertExpect, &m.TargetHost,
 		&m.Port, &m.SpeedUnit, &m.PushToken, &lastPushAt,
 		&m.AssignMode, &assigned, &excluded, &channels, &createdAt, &updatedAt)
@@ -127,6 +134,7 @@ func scanMonitor(row interface{ Scan(...any) error }) (*Monitor, error) {
 		return nil, normalizeErr(err)
 	}
 	m.Enabled, m.AllowInsecureTLS, m.InvertMode = enabled, insecure, invert
+	m.CertCheck, m.CertExpiryDays = certCheck, int(certExpiryDays)
 	m.CreatedAt, m.UpdatedAt = fromUnixSec(createdAt), fromUnixSec(updatedAt)
 	if lastPushAt > 0 {
 		m.LastPushAt = fromUnixSec(lastPushAt)
@@ -160,6 +168,7 @@ func monitorArgs(m *Monitor) []any {
 		m.URL, m.Method, mustJSON(m.Headers), m.Body,
 		mustJSON(m.ExpectStatusSpecs), mustJSON(m.ExpectStatusCodes),
 		mustJSON(m.ExpectContains), mustJSON(m.ExpectNotContains), m.AllowInsecureTLS,
+		m.CertCheck, m.CertExpiryDays,
 		m.InvertMode, m.IPVersion, m.JsonPath, m.JsonPathOperator, m.JsonAssertExpect,
 		m.TargetHost, m.Port, m.SpeedUnit, m.AssignMode,
 		mustJSON(m.AssignedAgentIds), mustJSON(m.ExcludedAgentIds), mustJSON(m.ChannelIds),
@@ -174,11 +183,12 @@ func (s *Store) InsertMonitor(ctx context.Context, m *Monitor) error {
 	}
 	m.CreatedAt, m.UpdatedAt = now, now
 	_, err := s.db.ExecContext(ctx, `INSERT INTO monitors (`+monitorCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.Type, m.Name, m.Group, m.Enabled, m.Period, m.Timeout, m.Threshold,
 		m.Consecutive, m.URL, m.Method, mustJSON(m.Headers), m.Body,
 		mustJSON(m.ExpectStatusSpecs), mustJSON(m.ExpectStatusCodes),
 		mustJSON(m.ExpectContains), mustJSON(m.ExpectNotContains), m.AllowInsecureTLS,
+		m.CertCheck, m.CertExpiryDays,
 		m.InvertMode, m.IPVersion, m.JsonPath, m.JsonPathOperator, m.JsonAssertExpect,
 		m.TargetHost, m.Port, m.SpeedUnit, m.PushToken, unixSec(m.LastPushAt), m.AssignMode,
 		mustJSON(m.AssignedAgentIds), mustJSON(m.ExcludedAgentIds), mustJSON(m.ChannelIds),
@@ -237,7 +247,8 @@ func (s *Store) UpdateMonitor(ctx context.Context, m *Monitor) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE monitors SET type=?, name=?, group_name=?,
 		enabled=?, period=?, timeout=?, threshold=?, consecutive=?, url=?, method=?,
 		headers=?, body=?, expect_status_specs=?, expect_status_codes=?, expect_contains=?,
-		expect_not_contains=?, allow_insecure_tls=?, invert_mode=?, ip_version=?,
+		expect_not_contains=?, allow_insecure_tls=?, cert_check=?, cert_expiry_days=?,
+		invert_mode=?, ip_version=?,
 		json_path=?, json_path_operator=?, json_assert_expect=?, target_host=?, port=?,
 		speed_unit=?, assign_mode=?, assigned_agent_ids=?, excluded_agent_ids=?, channel_ids=?,
 		updated_at=? WHERE id=?`,
