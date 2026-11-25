@@ -6,6 +6,7 @@ import { http } from '../api/http'
 import { connected, onRealtime } from '../api/realtime'
 import type { AgentLatencyPoint, Round, StateChange, StatsBucket, TimelineRow } from '../api/types'
 import { toKbps, fromKbps } from '../utils/speed'
+import UmIcon from '../components/UmIcon.vue'
 import TrendChart from './TrendChart.vue'
 import RoundTimeTable from './RoundTimeTable.vue'
 
@@ -272,16 +273,22 @@ function stateTag(r: TimelineRow) {
   <div v-loading="loading" class="detail-panel" :class="{ 'detail-panel--dialog': inDialog }">
     <el-alert
       v-if="monitor && monitor.type === 'push'"
-      type="info" show-icon :closable="false" style="margin-bottom:12px"
+      type="info" show-icon :closable="false" class="push-alert"
       :title="t('monitorDetail.pushDriven')"
     >
       <div class="push-box">
-        {{ t('monitorDetail.pushUrlLabel') }}<code>{{ pushFullUrl }}</code>
-        <el-button size="small" style="margin-left:8px" @click="copyPushUrl">{{ t('common.copy') }}</el-button>
+        <div class="push-url-row">
+          <span class="push-url-label">{{ t('monitorDetail.pushUrlLabel') }}</span>
+          <code class="um-mono">{{ pushFullUrl }}</code>
+          <el-button size="small" @click="copyPushUrl">
+            <UmIcon name="copy" :size="13" />
+            <span>{{ t('common.copy') }}</span>
+          </el-button>
+        </div>
         <i18n-t keypath="monitorDetail.pushTip" tag="div" scope="global" class="push-tip">
-          <template #statusCode><code>status=up|down</code></template>
-          <template #msg><code>{{ t('common.pushParamMsg') }}</code></template>
-          <template #ping><code>{{ t('common.pushParamPing') }}</code></template>
+          <template #statusCode><code class="um-mono">status=up|down</code></template>
+          <template #msg><code class="um-mono">{{ t('common.pushParamMsg') }}</code></template>
+          <template #ping><code class="um-mono">{{ t('common.pushParamPing') }}</code></template>
           <template #period>{{ monitor.period }}</template>
           <template #consecutive>{{ monitor.consecutive }}</template>
           <template #lastPush>{{ monitor.lastPushAt || t('common.neverReported') }}</template>
@@ -289,144 +296,290 @@ function stateTag(r: TimelineRow) {
       </div>
     </el-alert>
 
-    <div class="trend-bar">
-      <h4 style="margin:0">{{ t('monitorDetail.trend') }}</h4>
-      <div class="trend-ctl">
-        <el-date-picker
-          v-model="range"
-          type="datetimerange"
-          size="small"
-          :range-separator="t('monitorDetail.rangeSeparator')"
-          :start-placeholder="t('monitorDetail.startTime')"
-          :end-placeholder="t('monitorDetail.endTime')"
-          :shortcuts="rangeShortcuts"
-          :clearable="false"
-          @change="onRangeChange"
-        />
-        <span class="ctl-lbl">{{ t('monitorDetail.granularity') }}</span>
-        <el-select v-model="bucketSec" size="small" style="width:118px" @change="loadStats">
-          <el-option
-            v-for="g in granularities" :key="g.value"
-            :label="g.label" :value="g.value" :disabled="g.value < minBucket"
+    <div class="um-surface trend-surface">
+      <div class="trend-bar">
+        <div class="trend-title-group">
+          <div class="section-heading">
+            <UmIcon name="monitors" :size="16" class="section-ico" />
+            <h4>{{ t('monitorDetail.trend') }}</h4>
+          </div>
+          <p class="trend-tip">
+            {{ t('monitorDetail.trendTip') }}
+            {{ t('monitorDetail.trendTipPoints', { count: stats.length }) }} ·
+            {{ t(liveRange ? 'monitorDetail.liveWindow' : 'monitorDetail.fixedRange') }}。
+          </p>
+        </div>
+        <div class="trend-ctl">
+          <el-date-picker
+            v-model="range"
+            type="datetimerange"
+            size="small"
+            :range-separator="t('monitorDetail.rangeSeparator')"
+            :start-placeholder="t('monitorDetail.startTime')"
+            :end-placeholder="t('monitorDetail.endTime')"
+            :shortcuts="rangeShortcuts"
+            :clearable="false"
+            @change="onRangeChange"
           />
-        </el-select>
+          <span class="ctl-lbl">{{ t('monitorDetail.granularity') }}</span>
+          <el-select v-model="bucketSec" size="small" style="width:118px" @change="loadStats">
+            <el-option
+              v-for="g in granularities" :key="g.value"
+              :label="g.label" :value="g.value" :disabled="g.value < minBucket"
+            />
+          </el-select>
+        </div>
       </div>
-    </div>
-    <p class="trend-tip">
-      {{ t('monitorDetail.trendTip') }}
-      {{ t('monitorDetail.trendTipPoints', { count: stats.length }) }} ·
-      {{ t(liveRange ? 'monitorDetail.liveWindow' : 'monitorDetail.fixedRange') }}。
-    </p>
-    <el-row :gutter="16" style="margin-bottom:8px">
-      <el-col :span="6">
-        <el-card shadow="never">
+
+      <div class="sum-strip">
+        <div class="sum-tile sum-tile--primary">
           <div class="sum-lbl">
             {{ isDownload ? t('monitorDetail.rangeAvgSpeed') : t('monitorDetail.rangeAvailability') }}
           </div>
-          <div class="sum-val">
+          <div class="sum-val um-tabular">
             {{ (isDownload ? summary.speed : summary.rate) ?? '—' }}
             <span v-if="(isDownload ? summary.speed : summary.rate) != null" class="sum-unit">
               {{ isDownload ? speedUnit : '%' }}
             </span>
           </div>
-        </el-card>
-      </el-col>
-      <el-col :span="6">
-        <el-card shadow="never"><div class="sum-lbl">{{ t('monitorDetail.rangeLatency') }}</div>
-          <div class="sum-val">{{ summary.latency ?? '—' }}<span v-if="summary.latency != null" class="sum-unit">ms</span></div></el-card>
-      </el-col>
-    </el-row>
-    <el-card shadow="never" style="margin-bottom:20px">
-      <!-- 下载速度监控:第一条曲线画速度(独立轴、单位随监控配置)而不是可用率。
-           :threshold 画一条阈值虚线,口径与第一条曲线相同(见 chartThreshold)。 -->
-      <TrendChart
-        :data="stats"
-        :agents="agentSeries"
-        :metric="isDownload ? 'speed' : 'rate'"
-        :speed-unit="speedUnit"
-        :threshold="chartThreshold"
-      />
-    </el-card>
+        </div>
+        <div class="sum-tile sum-tile--secondary">
+          <div class="sum-lbl">{{ t('monitorDetail.rangeLatency') }}</div>
+          <div class="sum-val um-tabular">
+            {{ summary.latency ?? '—' }}
+            <span v-if="summary.latency != null" class="sum-unit">ms</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="chart-wrap">
+        <!-- 下载速度监控:第一条曲线画速度(独立轴、单位随监控配置)而不是可用率。
+             :threshold 画一条阈值虚线,口径与第一条曲线相同(见 chartThreshold)。 -->
+        <TrendChart
+          :data="stats"
+          :agents="agentSeries"
+          :metric="isDownload ? 'speed' : 'rate'"
+          :speed-unit="speedUnit"
+          :threshold="chartThreshold"
+        />
+      </div>
+    </div>
 
     <!-- 两块表各占一半、同一行并排(弹窗与独立页同口径):轮次时间线在左,
          最近状态变动记录在右。窄屏(:xs)才退化成上下堆叠,免得半幅窄到无法阅读。 -->
     <el-row :gutter="16" align="top">
-      <el-col :xs="24" :lg="12">
-        <h4>{{ t('monitorDetail.timelineTitle') }}</h4>
-        <p v-if="monitor && monitor.invertMode" class="invert-tip">
-          {{ t('monitorDetail.invertPanelTip') }}
-        </p>
-        <p v-else class="panel-tip">{{ t('monitorDetail.roundsTip', { count: rounds.length }) }}</p>
-        <RoundTimeTable
-          :rows="rounds"
-          :empty-text="t('monitorDetail.roundsEmpty')"
-          :state-tag="stateTag"
-          :agent-name="agentName"
-          :agent-region="agentRegion"
-          :speed-unit="isDownload ? speedUnit : ''"
-          :inverted="!!monitor?.invertMode"
-        />
+      <el-col :xs="24" :lg="12" class="table-col">
+        <div class="um-surface table-panel">
+          <div class="table-panel-head">
+            <div class="section-heading">
+              <UmIcon name="clock" :size="15" class="section-ico" />
+              <h4>{{ t('monitorDetail.timelineTitle') }}</h4>
+            </div>
+            <p v-if="monitor && monitor.invertMode" class="invert-tip">
+              {{ t('monitorDetail.invertPanelTip') }}
+            </p>
+            <p v-else class="panel-tip">{{ t('monitorDetail.roundsTip', { count: rounds.length }) }}</p>
+          </div>
+          <RoundTimeTable
+            :rows="rounds"
+            :empty-text="t('monitorDetail.roundsEmpty')"
+            :state-tag="stateTag"
+            :agent-name="agentName"
+            :agent-region="agentRegion"
+            :speed-unit="isDownload ? speedUnit : ''"
+            :inverted="!!monitor?.invertMode"
+          />
+        </div>
       </el-col>
-      <el-col :xs="24" :lg="12">
-        <h4>{{ t('monitorDetail.stateChangesTitle') }}</h4>
-        <p class="panel-tip">{{ t('monitorDetail.stateChangesTip') }}</p>
-        <RoundTimeTable
-          :rows="stateChanges"
-          :empty-text="t('monitorDetail.stateChangesEmpty')"
-          :state-tag="stateTag"
-          :agent-name="agentName"
-          :agent-region="agentRegion"
-          :speed-unit="isDownload ? speedUnit : ''"
-          :inverted="!!monitor?.invertMode"
-          show-change
-          time-field="changedAt"
-        />
+      <el-col :xs="24" :lg="12" class="table-col">
+        <div class="um-surface table-panel">
+          <div class="table-panel-head">
+            <div class="section-heading">
+              <UmIcon name="alert" :size="15" class="section-ico" />
+              <h4>{{ t('monitorDetail.stateChangesTitle') }}</h4>
+            </div>
+            <p class="panel-tip">{{ t('monitorDetail.stateChangesTip') }}</p>
+          </div>
+          <RoundTimeTable
+            :rows="stateChanges"
+            :empty-text="t('monitorDetail.stateChangesEmpty')"
+            :state-tag="stateTag"
+            :agent-name="agentName"
+            :agent-region="agentRegion"
+            :speed-unit="isDownload ? speedUnit : ''"
+            :inverted="!!monitor?.invertMode"
+            show-change
+            time-field="changedAt"
+          />
+        </div>
       </el-col>
     </el-row>
   </div>
 </template>
 
 <style scoped>
+.detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
 /* 弹窗里的正文左右各留 8px:el-row 的 gutter 会给行加 -8px 左右外边距(列的 8px 内边距
    靠它抵消),行本身因此比内容盒宽 16px。整页里父级够宽看不出来,弹窗里就凭空多出一条
-   横向滚动条(实测正文 1208 / scrollWidth 1216)。补上这 16px 后行宽正好等于正文宽度。
-   注意:这条只能挂在本面板自己的根节点上 —— el-dialog 开了 append-to-body,整个弹窗被
-   teleport 到 body,`class="detail-dialog"` 的 scoped 属性落在 .el-overlay 上而不是
-   .el-dialog 内层,写在弹窗那侧的 `.detail-dialog :deep(.el-dialog__body)` 根本匹配不到
-   (实测 padding 仍是 0)。 */
+   横向滚动条(实测正文 1208 / scrollWidth 1216)。补上这 16px 后行宽正好等于正文宽度。 */
 .detail-panel--dialog {
   padding-left: 8px;
   padding-right: 8px;
+}
+
+.push-alert {
+  border: 1px solid var(--um-border);
+  background: var(--um-bg-surface);
+}
+.push-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+.push-url-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.push-url-label {
+  font-size: 12.5px;
+  color: var(--um-text-body);
+}
+.push-box code {
+  background: var(--um-bg-muted);
+  border: 1px solid var(--um-border);
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--um-text-strong);
+}
+.push-tip {
+  font-size: 12px;
+  color: var(--um-text-muted);
+  line-height: 1.7;
+}
+
+.trend-surface {
+  padding: 0;
 }
 .trend-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 14px 20px 12px;
+  border-bottom: 1px solid var(--um-border-subtle);
+}
+.trend-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1 1 340px;
+  min-width: 0;
+}
+.section-heading {
+  display: flex;
+  align-items: center;
   gap: 8px;
-  margin-bottom: 6px;
+}
+.section-heading h4 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--um-text-strong);
+}
+.section-ico {
+  color: var(--el-color-primary);
 }
 .trend-ctl {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex: none;
 }
-.trend-tip { font-size: 12px; color: #909399; margin: 0 0 12px; }
+.trend-tip {
+  font-size: 12px;
+  color: var(--um-text-muted);
+  margin: 0;
+}
+.ctl-lbl {
+  font-size: 12.5px;
+  color: var(--um-text-muted);
+  font-weight: 500;
+}
+
+.sum-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 260px));
+  gap: 12px;
+  padding: 10px 20px 2px;
+}
+.sum-tile {
+  padding: 9px 14px;
+  border-radius: var(--um-radius-md);
+  background: var(--um-bg-subtle);
+  border: 1px solid var(--um-border-subtle);
+  border-left-width: 3px;
+}
+.sum-tile--primary {
+  border-left-color: var(--um-up);
+}
+.sum-tile--secondary {
+  border-left-color: var(--el-color-primary);
+}
+.sum-lbl {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+  margin-bottom: 2px;
+}
+.sum-val {
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--um-text-strong);
+  line-height: 1.2;
+}
+.sum-unit {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+  margin-left: 3px;
+}
+
+.chart-wrap {
+  padding: 0 12px 8px;
+}
+
+.table-col {
+  margin-bottom: 8px;
+}
+.table-panel-head {
+  padding: 11px 16px 8px;
+  border-bottom: 1px solid var(--um-border-subtle);
+  background: #ffffff;
+}
 /* 提示行按两行高度占位:左右两个面板的表头始终在同一水平线上
    (有无反转模式提示、提示是否折行都不跳)。 */
-.invert-tip { font-size: 12px; color: #e6a23c; margin: 0 0 8px; min-height: 36px; }
-.panel-tip { font-size: 12px; color: #909399; margin: 0 0 8px; min-height: 36px; }
-.push-box { line-height: 1.9; }
-.push-box code {
-  background: #f5f7fa;
-  padding: 1px 4px;
-  border-radius: 3px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+.invert-tip {
+  font-size: 12px;
+  color: var(--um-breach-text);
+  margin: 4px 0 0;
+  min-height: 34px;
+  line-height: 1.45;
 }
-.push-tip { font-size: 12px; color: #909399; line-height: 1.7; }
-.ctl-lbl { font-size: 13px; color: #606266; }
-.sum-lbl { font-size: 12px; color: #909399; }
-.sum-val { font-size: 24px; font-weight: 600; color: #303133; }
-.sum-unit { font-size: 13px; color: #909399; margin-left: 2px; }
+.panel-tip {
+  font-size: 12px;
+  color: var(--um-text-muted);
+  margin: 4px 0 0;
+  min-height: 34px;
+  line-height: 1.45;
+}
 </style>

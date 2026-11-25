@@ -42,5 +42,14 @@ const tagText = computed(() => {
 </script>
 
 <template>
-  <el-tag size="small" :type="tagType">{{ tagText }}</el-tag>
+  <el-tag size="small" disable-transitions :type="tagType" class="mon-state-tag">
+    {{ tagText }}
+  </el-tag>
 </template>
+
+<style scoped>
+.mon-state-tag {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+</style>

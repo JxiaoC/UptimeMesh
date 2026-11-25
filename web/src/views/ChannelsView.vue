@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { http } from '../api/http'
 import { confirmBox } from '../utils/confirm'
+import UmIcon from '../components/UmIcon.vue'
 
 interface Channel {
   id: string
@@ -222,73 +223,97 @@ async function applyToAll(c: Channel) {
 </script>
 
 <template>
-  <div>
-    <div style="display:flex;justify-content:space-between;align-items:center">
-      <h3>{{ t('nav.channels') }}</h3>
-      <div>
-        <el-button :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" @click="openCreate">{{ t('channels.newChannel') }}</el-button>
+  <div class="um-page channels-page">
+    <div class="um-page-head">
+      <div class="um-page-title-wrap">
+        <span class="um-page-icon"><UmIcon name="channels" :size="18" /></span>
+        <h2 class="um-page-title">{{ t('nav.channels') }}</h2>
+      </div>
+      <div class="um-page-actions">
+        <el-button :loading="loading" @click="load">
+          <UmIcon name="refresh" :size="14" />
+          <span>{{ t('common.refresh') }}</span>
+        </el-button>
+        <el-button type="primary" @click="openCreate">
+          <UmIcon name="plus" :size="15" />
+          <span>{{ t('channels.newChannel') }}</span>
+        </el-button>
       </div>
     </div>
-    <el-table
-      class="channels-table"
-      :data="channels" v-loading="loading" :empty-text="t('channels.empty')"
-      :row-class-name="rowClassName"
-    >
-      <el-table-column prop="name" :label="t('channels.columnName')" min-width="140" show-overflow-tooltip />
-      <el-table-column prop="url" label="Webhook URL" min-width="260" show-overflow-tooltip />
-      <el-table-column :label="t('channels.columnEnabled')" width="90">
-        <template #default="{ row }">
-          <el-switch
-            :model-value="row.enabled"
-            :loading="toggling.has(row.id)"
-            @change="(v: boolean | string | number) => toggleEnabled(row, v)"
-          />
-        </template>
-      </el-table-column>
-      <!-- 节点通知:与启用开关同款独立开关列。只控制节点掉线/恢复推送,
-           不影响监控告警的投递(两个开关叠加生效)。 -->
-      <el-table-column width="100">
-        <template #header>
-          <el-tooltip :content="t('channels.agentNotifyHint')" placement="top">
-            <span>{{ t('channels.agentNotify') }}</span>
-          </el-tooltip>
-        </template>
-        <template #default="{ row }">
-          <el-switch
-            :model-value="row.agentNotify"
-            :loading="togglingAgent.has(row.id)"
-            @change="(v: boolean | string | number) => toggleAgentNotify(row, v)"
-          />
-        </template>
-      </el-table-column>
-      <!-- 请求体列:标签文字最宽的是英文 "Custom template" / "Default JSON",
-           150px 是让它在标签内不被截断所需的最小宽度(按中英文里更宽的那个配足)。 -->
-      <el-table-column :label="t('channels.columnBody')" width="150" show-overflow-tooltip>
-        <template #default="{ row }">
-          <el-tag size="small" :type="row.bodyTemplate ? 'warning' : 'info'">
-            {{ row.bodyTemplate ? t('channels.customTemplate') : t('channels.defaultJson') }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="createdAt" :label="t('channels.columnCreatedAt')" width="170" show-overflow-tooltip />
-      <!-- 操作列宽度按「中文与英文里更宽的那个」配足:英文按钮 "Set as channel for all
-           monitors" 比中文长得多,列窄了最后一个按钮会被 .cell 的 overflow:hidden 切掉
-           (整行单行显示之后不再靠按钮内折行来兜底)。 -->
-      <el-table-column :label="t('channels.columnActions')" width="410" fixed="right">
-        <template #default="{ row }">
-          <div class="row-actions">
-            <el-button size="small" @click="test(row)">{{ t('channels.testSend') }}</el-button>
-            <el-button size="small" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
-            <el-button size="small" @click="applyToAll(row)">{{ t('channels.applyToAll') }}</el-button>
-            <el-button size="small" type="danger" plain @click="remove(row)">{{ t('common.delete') }}</el-button>
-          </div>
-        </template>
-      </el-table-column>
-    </el-table>
+
+    <div class="um-surface">
+      <el-table
+        class="channels-table"
+        :data="channels" v-loading="loading" :empty-text="t('channels.empty')"
+        :row-class-name="rowClassName"
+      >
+        <el-table-column prop="name" :label="t('channels.columnName')" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="chan-name">{{ row.name }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="url" label="Webhook URL" min-width="260" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="um-mono chan-url">{{ row.url }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('channels.columnEnabled')" width="90">
+          <template #default="{ row }">
+            <el-switch
+              :model-value="row.enabled"
+              :loading="toggling.has(row.id)"
+              @change="(v: boolean | string | number) => toggleEnabled(row, v)"
+            />
+          </template>
+        </el-table-column>
+        <!-- 节点通知:与启用开关同款独立开关列。只控制节点掉线/恢复推送,
+             不影响监控告警的投递(两个开关叠加生效)。 -->
+        <el-table-column width="100">
+          <template #header>
+            <el-tooltip :content="t('channels.agentNotifyHint')" placement="top">
+              <span>{{ t('channels.agentNotify') }}</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <el-switch
+              :model-value="row.agentNotify"
+              :loading="togglingAgent.has(row.id)"
+              @change="(v: boolean | string | number) => toggleAgentNotify(row, v)"
+            />
+          </template>
+        </el-table-column>
+        <!-- 请求体列:标签文字最宽的是英文 "Custom template" / "Default JSON",
+             150px 是让它在标签内不被截断所需的最小宽度(按中英文里更宽的那个配足)。 -->
+        <el-table-column :label="t('channels.columnBody')" width="150" show-overflow-tooltip>
+          <template #default="{ row }">
+            <el-tag size="small" disable-transitions :type="row.bodyTemplate ? 'warning' : 'info'">
+              {{ row.bodyTemplate ? t('channels.customTemplate') : t('channels.defaultJson') }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="createdAt" :label="t('channels.columnCreatedAt')" width="186" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="um-mono um-tabular chan-time">{{ row.createdAt }}</span>
+          </template>
+        </el-table-column>
+        <!-- 操作列宽度按「中文与英文里更宽的那个」配足:英文按钮 "Set as channel for all
+             monitors" 比中文长得多,列窄了最后一个按钮会被 .cell 的 overflow:hidden 切掉
+             (整行单行显示之后不再靠按钮内折行来兜底)。 -->
+        <el-table-column :label="t('channels.columnActions')" width="410" fixed="right">
+          <template #default="{ row }">
+            <div class="row-actions">
+              <el-button size="small" @click="test(row)">{{ t('channels.testSend') }}</el-button>
+              <el-button size="small" @click="openEdit(row)">{{ t('common.edit') }}</el-button>
+              <el-button size="small" @click="applyToAll(row)">{{ t('channels.applyToAll') }}</el-button>
+              <el-button size="small" type="danger" plain @click="remove(row)">{{ t('common.delete') }}</el-button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
 
     <el-dialog v-model="dialog.visible" :title="dialog.editing ? t('channels.editTitle') : t('channels.createTitle')" width="680px">
-      <el-form label-width="110px">
+      <el-form label-width="auto">
         <el-form-item :label="t('channels.name')" required>
           <el-input v-model="dialog.name" :placeholder="t('channels.namePlaceholder')" />
         </el-form-item>
@@ -311,6 +336,7 @@ async function applyToAll(c: Channel) {
           <el-input
             v-model="dialog.bodyTemplate"
             type="textarea" :rows="6"
+            class="um-mono-textarea"
             :placeholder="t('channels.bodyPlaceholder', { example: bodyTemplateExample })"
             @focus="focused = 'bodyTemplate'"
           />
@@ -329,7 +355,7 @@ async function applyToAll(c: Channel) {
             :content="t('channels.varTooltip', { desc: v.desc, sample: samples[v.name] })"
             placement="top"
           >
-            <el-tag size="small" class="var-tag" @click="insertVar(v.name)">
+            <el-tag size="small" disable-transitions class="var-tag" @click="insertVar(v.name)">
               {{ varToken(v.name) }}
             </el-tag>
           </el-tooltip>
@@ -341,11 +367,11 @@ async function applyToAll(c: Channel) {
 
       <div v-if="dialog.bodyTemplate.trim()" class="preview">
         <div class="preview-hd">
-          {{ t('channels.previewTitle') }}
+          <span>{{ t('channels.previewTitle') }}</span>
           <span v-if="!previewValid" class="preview-bad">{{ t('channels.invalidJson') }}</span>
           <span v-else class="preview-ok">{{ t('channels.validJson') }}</span>
         </div>
-        <pre class="preview-body">{{ preview }}</pre>
+        <pre class="preview-body um-mono">{{ preview }}</pre>
       </div>
       <p v-if="!dialog.bodyTemplate.trim()" class="tip">
         {{ t('channels.defaultPayloadTip') }}
@@ -376,6 +402,17 @@ async function applyToAll(c: Channel) {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.chan-name {
+  font-weight: 600;
+  color: var(--um-text-strong);
+}
+.chan-url,
+.chan-time {
+  font-size: 12.5px;
+  color: var(--um-text-muted);
+}
+
 /* 操作列固定单行排列:宽度不足时按钮会换行错位。 */
 .row-actions {
   display: flex;
@@ -384,34 +421,86 @@ async function applyToAll(c: Channel) {
 }
 :deep(.row-actions .el-button + .el-button) { margin-left: 8px; }
 /* 禁用行整行压暗(与开关列一起表达"这个渠道现在不投递")。 */
-:deep(.row-disabled) { color: #a8abb2; }
-:deep(.row-disabled td) { opacity: 0.75; }
-.enabled-hint { color: #909399; font-size: 12px; margin-left: 10px; line-height: 1.5; }
-.vars-help { margin: 0 0 4px; }
-.vars-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+:deep(.row-disabled) { color: var(--um-text-faint); }
+:deep(.row-disabled td) { opacity: 0.72; }
+:deep(.row-disabled .chan-name) { color: var(--um-text-muted); }
+
+.enabled-hint {
+  color: var(--um-text-muted);
+  font-size: 12px;
+  margin-left: 10px;
+  line-height: 1.5;
+}
+.um-mono-textarea :deep(textarea) {
+  font-family: var(--um-font-mono);
+  font-size: 12.5px;
+}
+.vars-help {
+  margin: 0 0 10px;
+}
+.vars-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
 .var-tag {
   cursor: pointer;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--um-font-mono);
+  font-size: 12px;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
 }
-.vars-note { color: #909399; font-size: 12px; margin-top: 8px; line-height: 1.5; }
+.var-tag:hover {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+  background: #eff6ff;
+}
+.vars-note {
+  color: var(--um-text-muted);
+  font-size: 12px;
+  margin-top: 8px;
+  line-height: 1.55;
+}
 .preview {
-  background: #f7f8fa;
-  border: 1px solid #ebeef5;
-  border-radius: 4px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
+  background: #0f172a;
+  border: 1px solid #1e293b;
+  border-radius: var(--um-radius-md);
+  padding: 10px 14px;
+  margin-top: 10px;
 }
-.preview-hd { color: #909399; font-size: 12px; margin-bottom: 6px; }
-.preview-ok { color: #67c23a; margin-left: 8px; }
-.preview-bad { color: #f56c6c; margin-left: 8px; }
+.preview-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #94a3b8;
+  font-size: 12px;
+  font-weight: 500;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.preview-ok {
+  color: #34d399;
+  font-weight: 600;
+}
+.preview-bad {
+  color: #f87171;
+  font-weight: 600;
+}
 .preview-body {
   margin: 0;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #e2e8f0;
   font-size: 12px;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
   max-height: 180px;
   overflow: auto;
 }
-.tip { color: #909399; font-size: 12px; margin: 0 0 0 100px; line-height: 1.5; }
+.tip {
+  color: var(--um-text-muted);
+  font-size: 12px;
+  margin: 8px 0 0;
+  line-height: 1.6;
+}
 </style>

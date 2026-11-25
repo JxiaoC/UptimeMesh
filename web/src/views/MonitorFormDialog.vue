@@ -13,11 +13,16 @@ export interface Agent {
   /** 节点自报的本机网络族可用性;null/缺省 = 老版本节点未上报(未知)。 */
   ipv4Available?: boolean | null
   ipv6Available?: boolean | null
+  /** 节点是否回报证书信息(老版本节点不回报,证书监控在它们身上静默失效)。 */
+  certInfo?: boolean
 }
 
 const props = defineProps<{
   modelValue: boolean
   editing: any | null   // null=新建;传入对象=编辑
+  // copyFrom 复制来源:传入对象 =「用这份配置新建一条」(列表页操作列的复制按钮)。
+  // 与 editing 互斥:有 editing 时一律按编辑处理;复制只**预填**新建表单,保存仍走 POST。
+  copyFrom?: any | null
   agents: Agent[]
   channels: { id: string; name: string; enabled?: boolean }[]  // 票 07 前有缓存但为空列表
   groups: string[]  // 已有分组,供下拉选择/新建
@@ -37,6 +42,8 @@ const defaultForm = () => ({
   containsText: '', notContainsText: '',
   allowInsecureTLS: false, targetHost: '', port: 6379,
   invertMode: false,
+  // 证书到期监控(仅 HTTP(S) 生效):默认勾选、默认 7 天。
+  certCheck: true, certExpiryDays: 7,
   // IP 协议族:auto = 交给系统(默认),ipv4 / ipv6 = 强制只走该族。
   ipVersion: 'auto' as 'auto' | 'ipv4' | 'ipv6',
   // 下载速度监控:阈值单位(KB/s | MB/s);阈值字段与 HTTP 共用 form.threshold,
@@ -81,6 +88,8 @@ interface TestResult {
   speedKbps?: number
   bytes?: number
   speedUnit?: string
+  // 证书到期时间(Unix 秒;0/缺省 = 无观测:明文 HTTP 或 TLS 握手失败)。
+  certNotAfterUnix?: number
   request?: {
     method?: string
     url?: string
@@ -119,32 +128,48 @@ function open() {
   testResult.value = null
   testDetailOpen.value = false
   if (props.editing) {
-    const m = props.editing
-    form.value = {
-      ...form.value,
-      type: m.type, name: m.name, group: m.group || '', period: m.period, timeout: m.timeout,
-      threshold: m.threshold, consecutive: m.consecutive ?? 3,
-      url: m.url || '', method: m.method || 'GET',
-      headersText: m.headers ? JSON.stringify(m.headers, null, 2) : '',
-      body: m.body || '',
-      expectStatusSpecs: initialSpecs(m),
-      containsText: (m.expectContains || []).join('\n'),
-      notContainsText: (m.expectNotContains || []).join('\n'),
-      allowInsecureTLS: !!m.allowInsecureTLS, targetHost: m.targetHost || '',
-      port: m.port || 6379,
-      ipVersion: (m.ipVersion || 'auto') as 'auto' | 'ipv4' | 'ipv6',
-      speedUnit: (m.speedUnit || DEFAULT_SPEED_UNIT) as SpeedUnit,
-      pushToken: m.pushToken || '', pushUrl: m.pushUrl || '',
-      invertMode: !!m.invertMode,
-      jsonPath: m.jsonPath || '',
-      jsonPathOperator: m.jsonPathOperator || '==',
-      jsonAssertExpected: m.jsonAssertExpected || '',
-      assignMode: (m.assignMode || 'selected') as 'selected' | 'all' | 'exclude',
-      excludedAgentIds: m.excludedAgentIds || [],
-      assignedAgentIds: m.assignedAgentIds || [], channelIds: m.channelIds || [],
-    }
+    applySource(props.editing)
+  } else if (props.copyFrom) {
+    // 复制:把来源监控的整份配置预填进**新建**表单(保存走 POST,创建一条新监控)。
+    applySource(props.copyFrom)
+    // 名字加后缀,免得与来源同名、在列表里分不出哪条是哪条(用户可随手改掉)。
+    form.value.name = props.copyFrom.name + t('monitorForm.copyNameSuffix')
+    // 上报令牌/地址不沿用:那是来源监控的凭据,复制出来的这条保存时由服务端新生成
+    // (与后端「令牌只在创建时生成」一致,否则两条监控会争抢同一个上报地址)。
+    form.value.pushToken = ''
+    form.value.pushUrl = ''
   }
   lastType.value = form.value.type
+}
+
+// applySource 把一份监控配置(编辑回显 / 复制预填共用)落进表单。
+// 两处共用一份映射:字段多且容易漏,分开写迟早会漂移(编辑能改的项,复制也该带上)。
+function applySource(m: any) {
+  form.value = {
+    ...form.value,
+    type: m.type, name: m.name, group: m.group || '', period: m.period, timeout: m.timeout,
+    threshold: m.threshold, consecutive: m.consecutive ?? 3,
+    url: m.url || '', method: m.method || 'GET',
+    headersText: m.headers ? JSON.stringify(m.headers, null, 2) : '',
+    body: m.body || '',
+    expectStatusSpecs: initialSpecs(m),
+    containsText: (m.expectContains || []).join('\n'),
+    notContainsText: (m.expectNotContains || []).join('\n'),
+    allowInsecureTLS: !!m.allowInsecureTLS, targetHost: m.targetHost || '',
+    port: m.port || 6379,
+    ipVersion: (m.ipVersion || 'auto') as 'auto' | 'ipv4' | 'ipv6',
+    speedUnit: (m.speedUnit || DEFAULT_SPEED_UNIT) as SpeedUnit,
+    // 证书监控:老配置缺字段(undefined)按默认勾选处理,与后端归一化一致。
+    certCheck: m.certCheck !== false, certExpiryDays: m.certExpiryDays || 7,
+    pushToken: m.pushToken || '', pushUrl: m.pushUrl || '',
+    invertMode: !!m.invertMode,
+    jsonPath: m.jsonPath || '',
+    jsonPathOperator: m.jsonPathOperator || '==',
+    jsonAssertExpected: m.jsonAssertExpected || '',
+    assignMode: (m.assignMode || 'selected') as 'selected' | 'all' | 'exclude',
+    excludedAgentIds: m.excludedAgentIds || [],
+    assignedAgentIds: m.assignedAgentIds || [], channelIds: m.channelIds || [],
+  }
 }
 
 // onTypeChange 用户切换监控类型:阈值的含义随之改变(百分比 ⇄ 速度),
@@ -227,6 +252,13 @@ async function copyPushUrl() {
     ElMessage.warning(t('common.copyFailedManual'))
   }
 }
+
+// certOldNodes 统计已批准节点里"不回报证书信息"的数量(老版本 Agent):
+// 勾选了证书监控却全是老节点时,这条监控的证书提醒不会生效 —— 必须在保存前说清楚
+// (与 ipVersionHint 同款:能力协商没声明的节点就是"做不到",不是"未知")。
+const certOldNodes = computed(() => props.agents.filter(
+  (a) => a.status === 'approved' && !a.certInfo,
+).length)
 
 const CODE_MIN = 100
 const CODE_MAX = 599
@@ -342,6 +374,19 @@ const testSpeedText = computed(() =>
   formatSpeed(testResult.value?.speedKbps, testResult.value?.speedUnit || form.value.speedUnit),
 )
 
+// testCertText 测试结果的证书信息(仅 HTTP(S) 且有证书观测时给值):
+// 弹窗里当场看到"这张证书还有几天到期",不必等一轮真实探测。
+const testCertText = computed(() => {
+  const sec = testResult.value?.certNotAfterUnix
+  if (!sec) return ''
+  const notAfter = new Date(sec * 1000)
+  const days = Math.floor((notAfter.getTime() - Date.now()) / 86400000)
+  const text = notAfter.toLocaleString()
+  return days < 0
+    ? t('monitorForm.certTestExpired', { notAfter: text })
+    : t('monitorForm.certTestLine', { days, notAfter: text })
+})
+
 const testAlertTitle = computed(() => {
   const r = testResult.value
   if (!r) return ''
@@ -440,13 +485,26 @@ defineExpose({ open })
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue"
-    :title="editing ? t('monitorForm.editTitle') : t('monitorForm.createTitle')" width="640px"
+  <el-dialog
+    :model-value="modelValue"
+    :title="editing ? t('monitorForm.editTitle') : t('monitorForm.createTitle')"
+    width="680px"
+    top="5vh"
+    class="mon-form-dialog"
     @update:model-value="emit('update:modelValue', $event)"
-    @open="open">
+    @open="open"
+  >
     <!-- label 宽度交给 el-form 自适应:术语改叫「连续低于阈值轮数」后,固定 110px 装不下,
          之前「可用率阈值(%)」也是差几个像素就折行。自适应后所有 label 一次排齐、都不折行;
          代价是 label 列比原来的 110px 略宽,push 上报地址那一行的输入框相应收窄 40px。 -->
+    <el-alert
+      v-if="!editing && copyFrom"
+      class="copy-tip"
+      type="info"
+      :closable="false"
+      show-icon
+      :title="t('monitorForm.copyTip', { name: copyFrom.name })"
+    />
     <el-form :model="form" label-width="auto">
       <el-form-item :label="t('monitorForm.type')">
         <el-radio-group v-model="form.type" @change="onTypeChange">
@@ -564,6 +622,21 @@ defineExpose({ open })
         </el-form-item>
         <el-form-item label="HTTPS">
           <el-checkbox v-model="form.allowInsecureTLS">{{ t('monitorForm.ignoreTls') }}</el-checkbox>
+        </el-form-item>
+        <!-- 证书到期监控:仅 HTTP(S) 提供;勾选后每轮探测顺带读证书到期时间,
+             剩余天数低于阈值即按独立事件(CERT_EXPIRING)发通知。默认勾选、默认 7 天。 -->
+        <el-form-item :label="t('monitorForm.certCheck')">
+          <el-checkbox v-model="form.certCheck">{{ t('monitorForm.certCheckLabel') }}</el-checkbox>
+          <template v-if="form.certCheck">
+            <el-input-number v-model="form.certExpiryDays" :min="1" :max="365" style="margin-left:12px" />
+            <span class="tip">{{ t('monitorForm.certExpiryDaysTip') }}</span>
+          </template>
+          <div class="tip cert-tip" style="display:block">
+            {{ t('monitorForm.certCheckTip') }}
+          </div>
+          <div v-if="form.certCheck && certOldNodes > 0" class="tip cert-tip warn" style="display:block">
+            {{ t('monitorForm.certNodesOld', { count: certOldNodes }) }}
+          </div>
         </el-form-item>
       </template>
       <template v-else-if="form.type === 'download'">
@@ -709,6 +782,7 @@ defineExpose({ open })
       >
         <div class="test-meta">
           {{ testMetaText }}
+          <template v-if="testCertText"> · {{ testCertText }}</template>
           <template v-if="testResult.invertMode">
             · {{ t('monitorForm.test.invertProbe', {
               result: t(testResult.probeOk ? 'monitorForm.test.probeOk' : 'monitorForm.test.probeFail'),
@@ -753,56 +827,134 @@ defineExpose({ open })
 </template>
 
 <style scoped>
-.tip { margin-left: 10px; color: #909399; font-size: 12px; }
-/* IP 协议提示:没选可行协议族时标黄,这条监控会在所有节点上稳定失败。 */
-.ip-version-tip { margin-top: 4px; line-height: 1.6; }
-.download-url-tip { display: block; margin: 4px 0 0; line-height: 1.6; }
-.ip-version-tip.warn { color: #e6a23c; }
-.json-assert { width: 100%; }
-.json-assert-row { display: flex; gap: 8px; margin-top: 8px; }
+.tip {
+  margin-left: 10px;
+  color: var(--um-text-muted);
+  font-size: 12px;
+}
+.tip :deep(code),
+.tip code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #0f172a;
+  font-family: var(--um-font-mono);
+  font-size: 11.5px;
+}
+/* 复制提示条:紧贴表单顶部 */
+.copy-tip {
+  margin-bottom: 16px;
+}
+/* IP 协议提示:没选可行协议族时标黄 */
+.ip-version-tip {
+  margin-top: 5px;
+  margin-left: 0;
+  line-height: 1.6;
+}
+.cert-tip {
+  margin: 5px 0 0;
+  line-height: 1.6;
+}
+.cert-tip.warn,
+.ip-version-tip.warn {
+  color: var(--um-breach-text);
+  font-weight: 500;
+}
+.download-url-tip {
+  display: block;
+  margin: 5px 0 0;
+  line-height: 1.6;
+}
+.json-assert {
+  width: 100%;
+}
+.json-assert-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
 .json-assert-help {
   display: block;
   margin: 8px 0 0;
   line-height: 1.7;
 }
-.json-assert-help a { color: #409eff; text-decoration: none; }
-.json-assert-help a:hover { text-decoration: underline; }
-.code-editor { width: 100%; }
-.code-cards { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
-.code-card { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.code-empty { color: #909399; font-size: 12px; line-height: 24px; }
-.code-add { display: flex; align-items: center; }
+.json-assert-help a {
+  color: var(--el-color-primary);
+  text-decoration: none;
+  font-weight: 500;
+}
+.json-assert-help a:hover {
+  text-decoration: underline;
+}
+.code-editor {
+  width: 100%;
+}
+.code-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.code-card {
+  font-family: var(--um-font-mono);
+  font-weight: 600;
+}
+.code-empty {
+  color: var(--um-text-faint);
+  font-size: 12px;
+  line-height: 24px;
+}
+.code-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 /* ---- 测试结果面板 ---- */
 .test-panel {
-  margin-top: 4px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--el-border-color);
+  margin-top: 8px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--um-border);
 }
 .test-meta {
   margin-top: 4px;
   font-size: 12px;
-  color: var(--el-text-color-secondary);
-  line-height: 1.7;
+  color: var(--um-text-body);
+  line-height: 1.65;
 }
-.test-detail-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.test-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
 .test-section-title {
-  margin: 8px 0 4px;
-  font-size: 12px;
+  margin: 10px 0 5px;
+  font-size: 11.5px;
   font-weight: 600;
-  color: var(--el-text-color-regular);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--um-text-muted);
 }
 .test-pre {
   margin: 0;
-  padding: 8px 10px;
-  max-height: 180px;
+  padding: 10px 12px;
+  max-height: 190px;
   overflow: auto;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+  font-family: var(--um-font-mono);
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
 }
-.dialog-footer { display: flex; align-items: center; justify-content: space-between; }
+.dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
 </style>

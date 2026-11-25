@@ -94,6 +94,12 @@ export default {
         agents: '- 华东-1: 失败(状态码 502)\n- 华北-2: 正常(18 ms)',
         // {{duration}} 的预览示例:仅恢复(UP)事件有值,发送时按实际秒数折算。
         duration: '5 分 30 秒',
+        // 证书事件预览示例({{certDays}} / {{certNotAfter}} / {{certThreshold}})。
+        certDays: '3',
+        certNotAfter: '2026-10-16 10:00:00',
+        certThreshold: '7',
+        // 节点事件的示例节点名({{agentName}}:预览 AGENT_DOWN/AGENT_UP 与证书事件时用)。
+        agentName: '北京-节点-01',
       },
     },
     events: {
@@ -102,6 +108,8 @@ export default {
       TEST: '测试消息(TEST)',
       AGENT_DOWN: '节点离线(AGENT_DOWN)',
       AGENT_UP: '节点恢复(AGENT_UP)',
+      CERT_EXPIRING: '证书到期(CERT_EXPIRING)',
+      CERT_RENEWED: '证书恢复(CERT_RENEWED)',
     },
     db: {
       // 按需加载:进入设置页不自动统计(后端要逐表 COUNT(*)),点「查看占用」才请求。

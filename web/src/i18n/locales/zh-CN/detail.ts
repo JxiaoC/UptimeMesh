@@ -8,6 +8,11 @@ export default {
     ipVersionTip: '探测只走该 IP 协议族(节点到目标那一段)',
     jsonAssertTip: 'JSON 查询断言:取值 {path} 与期望值做{operator}比较',
     jsonAssertTag: 'JSON 断言:{path} {operator} {expected}',
+    // 证书到期(仅 HTTP(S) 且开启证书监控时有观测)。
+    certTag: '证书 {days} 天',
+    certTagExpired: '证书已过期',
+    certTip: 'TLS 证书到期时间 {notAfter};剩余 {days} 天,提醒阈值 {threshold} 天。',
+    certTipExpired: 'TLS 证书已于 {notAfter} 过期。',
     summary: '周期 {period}s · 阈值 {threshold}%×{consecutive}轮',
     // 下载速度监控的摘要:阈值带速度单位,不写 %。
     summarySpeed: '周期 {period}s · 阈值 {threshold} {unit}×{consecutive}轮',

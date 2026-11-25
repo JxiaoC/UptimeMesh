@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { http } from '../api/http'
+import UmIcon from '../components/UmIcon.vue'
 
 /**
  * 通知记录页:历史所有通知投递的留痕(成功/失败都记),数据永久保存,
@@ -54,6 +55,8 @@ const eventOptions = computed(() => [
   { value: 'TEST', label: t('notifications.event.TEST') },
   { value: 'AGENT_DOWN', label: t('notifications.event.AGENT_DOWN') },
   { value: 'AGENT_UP', label: t('notifications.event.AGENT_UP') },
+  { value: 'CERT_EXPIRING', label: t('notifications.event.CERT_EXPIRING') },
+  { value: 'CERT_RENEWED', label: t('notifications.event.CERT_RENEWED') },
 ])
 const statusOptions = computed(() => [
   { value: 'success', label: t('notifications.status.success') },
@@ -132,89 +135,110 @@ const hasFilter = computed(
 </script>
 
 <template>
-  <div>
-    <div class="page-head">
-      <h3>{{ t('notifications.title') }}</h3>
-      <el-button :loading="loading" @click="load">{{ t('common.refresh') }}</el-button>
+  <div class="um-page notifications-page">
+    <div class="um-page-head">
+      <div class="um-page-title-wrap">
+        <span class="um-page-icon"><UmIcon name="notifications" :size="18" /></span>
+        <h2 class="um-page-title">{{ t('notifications.title') }}</h2>
+      </div>
+      <div class="um-page-actions">
+        <el-button :loading="loading" @click="load">
+          <UmIcon name="refresh" :size="14" />
+          <span>{{ t('common.refresh') }}</span>
+        </el-button>
+      </div>
     </div>
 
-    <el-alert type="info" :closable="false" class="retention-hint">
+    <el-alert type="info" show-icon :closable="false" class="retention-hint">
       {{ t('notifications.retentionHint') }}
     </el-alert>
 
-    <div class="filters">
-      <el-select
-        v-model="filterMonitor"
-        :placeholder="t('notifications.filterMonitor')"
-        clearable filterable
-        style="width: 200px"
-      >
-        <el-option v-for="m in monitors" :key="m.id" :value="m.id" :label="m.name" />
-      </el-select>
-      <el-select
-        v-model="filterChannel"
-        :placeholder="t('notifications.filterChannel')"
-        clearable filterable
-        style="width: 200px"
-      >
-        <el-option v-for="c in channels" :key="c.id" :value="c.id" :label="c.name" />
-      </el-select>
-      <el-select
-        v-model="filterEvent"
-        :placeholder="t('notifications.filterEvent')"
-        clearable
-        style="width: 140px"
-      >
-        <el-option v-for="o in eventOptions" :key="o.value" :value="o.value" :label="o.label" />
-      </el-select>
-      <el-select
-        v-model="filterStatus"
-        :placeholder="t('notifications.filterStatus')"
-        clearable
-        style="width: 140px"
-      >
-        <el-option v-for="o in statusOptions" :key="o.value" :value="o.value" :label="o.label" />
-      </el-select>
-      <el-button v-if="hasFilter" link type="primary" @click="clearFilters">
-        {{ t('notifications.clearFilters') }}
-      </el-button>
-    </div>
-
-    <el-table :data="logs" v-loading="loading" :empty-text="t('notifications.empty')">
-      <el-table-column prop="createdAt" :label="t('notifications.columnTime')" width="170" show-overflow-tooltip />
-      <el-table-column :label="t('notifications.columnEvent')" width="110">
-        <template #default="{ row }">
-          <el-tag size="small" :type="eventTagType(row.event)">{{ row.event }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="monitorName" :label="t('notifications.columnMonitor')" min-width="140" show-overflow-tooltip />
-      <el-table-column prop="channelName" :label="t('notifications.columnChannel')" min-width="120" show-overflow-tooltip />
-      <el-table-column prop="title" :label="t('notifications.columnTitle')" min-width="200" show-overflow-tooltip />
-      <el-table-column :label="t('notifications.columnStatus')" width="170">
-        <template #default="{ row }">
-          <el-tag size="small" :type="statusTagType(row.status)">
-            {{ t(row.status === 'success' ? 'notifications.status.success' : 'notifications.status.failed') }}
-          </el-tag>
-          <span v-if="attemptsText(row)" class="attempts">{{ attemptsText(row) }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('notifications.columnActions')" width="80" fixed="right">
-        <template #default="{ row }">
-          <el-button size="small" link type="primary" @click="detail = row">
-            {{ t('notifications.viewDetail') }}
+    <div class="um-surface">
+      <div class="um-toolbar">
+        <div class="um-toolbar-filters">
+          <el-select
+            v-model="filterMonitor"
+            :placeholder="t('notifications.filterMonitor')"
+            clearable filterable
+            style="width: 200px"
+          >
+            <el-option v-for="m in monitors" :key="m.id" :value="m.id" :label="m.name" />
+          </el-select>
+          <el-select
+            v-model="filterChannel"
+            :placeholder="t('notifications.filterChannel')"
+            clearable filterable
+            style="width: 200px"
+          >
+            <el-option v-for="c in channels" :key="c.id" :value="c.id" :label="c.name" />
+          </el-select>
+          <el-select
+            v-model="filterEvent"
+            :placeholder="t('notifications.filterEvent')"
+            clearable
+            style="width: 150px"
+          >
+            <el-option v-for="o in eventOptions" :key="o.value" :value="o.value" :label="o.label" />
+          </el-select>
+          <el-select
+            v-model="filterStatus"
+            :placeholder="t('notifications.filterStatus')"
+            clearable
+            style="width: 140px"
+          >
+            <el-option v-for="o in statusOptions" :key="o.value" :value="o.value" :label="o.label" />
+          </el-select>
+          <el-button v-if="hasFilter" link type="primary" @click="clearFilters">
+            {{ t('notifications.clearFilters') }}
           </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
+        </div>
+        <span class="total-badge um-tabular">{{ t('overview.totalCount', { count: total }) }}</span>
+      </div>
 
-    <div class="pager">
-      <el-pagination
-        v-model:current-page="page"
-        :page-size="pageSize"
-        :total="total"
-        layout="total, prev, pager, next"
-        :background="true"
-      />
+      <el-table :data="logs" v-loading="loading" :empty-text="t('notifications.empty')">
+        <el-table-column prop="createdAt" :label="t('notifications.columnTime')" width="186" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="um-mono um-tabular log-time">{{ row.createdAt }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('notifications.columnEvent')" width="136">
+          <template #default="{ row }">
+            <el-tag size="small" disable-transitions :type="eventTagType(row.event)" class="um-mono">{{ row.event }}</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="monitorName" :label="t('notifications.columnMonitor')" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="log-monitor">{{ row.monitorName || t('common.none') }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="channelName" :label="t('notifications.columnChannel')" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="title" :label="t('notifications.columnTitle')" min-width="200" show-overflow-tooltip />
+        <el-table-column :label="t('notifications.columnStatus')" width="170">
+          <template #default="{ row }">
+            <el-tag size="small" disable-transitions :type="statusTagType(row.status)">
+              {{ t(row.status === 'success' ? 'notifications.status.success' : 'notifications.status.failed') }}
+            </el-tag>
+            <span v-if="attemptsText(row)" class="attempts um-tabular">{{ attemptsText(row) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('notifications.columnActions')" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button size="small" link type="primary" @click="detail = row">
+              {{ t('notifications.viewDetail') }}
+            </el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <div class="pager">
+        <el-pagination
+          v-model:current-page="page"
+          :page-size="pageSize"
+          :total="total"
+          layout="total, prev, pager, next"
+          :background="true"
+        />
+      </div>
     </div>
 
     <el-dialog
@@ -225,31 +249,33 @@ const hasFilter = computed(
     >
       <template v-if="detail">
         <div class="detail-meta">
-          <el-tag size="small" :type="eventTagType(detail.event)">{{ detail.event }}</el-tag>
-          <el-tag size="small" :type="statusTagType(detail.status)">
+          <el-tag size="small" disable-transitions :type="eventTagType(detail.event)" class="um-mono">{{ detail.event }}</el-tag>
+          <el-tag size="small" disable-transitions :type="statusTagType(detail.status)">
             {{ t(detail.status === 'success' ? 'notifications.status.success' : 'notifications.status.failed') }}
           </el-tag>
-          <span v-if="attemptsText(detail)" class="attempts">{{ attemptsText(detail) }}</span>
+          <span v-if="attemptsText(detail)" class="attempts um-tabular">{{ attemptsText(detail) }}</span>
         </div>
-        <div class="detail-row">
-          <span class="detail-label">{{ t('notifications.columnTime') }}</span>
-          <span>{{ detail.createdAt }}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">{{ t('notifications.columnMonitor') }}</span>
-          <span>{{ detail.monitorName || t('common.none') }}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">{{ t('notifications.columnChannel') }}</span>
-          <span>{{ detail.channelName || t('common.none') }}</span>
-        </div>
-        <div class="detail-row">
-          <span class="detail-label">{{ t('notifications.detailContentTitle') }}</span>
-          <span>{{ detail.title || t('common.none') }}</span>
-        </div>
-        <div v-if="detail.error" class="detail-row">
-          <span class="detail-label">{{ t('notifications.detailError') }}</span>
-          <span class="detail-error">{{ detail.error }}</span>
+        <div class="detail-grid">
+          <div class="detail-row">
+            <span class="detail-label">{{ t('notifications.columnTime') }}</span>
+            <span class="um-mono um-tabular">{{ detail.createdAt }}</span>
+          </div>
+          <div class="detail-row">
+            <span class="detail-label">{{ t('notifications.columnMonitor') }}</span>
+            <span class="detail-strong">{{ detail.monitorName || t('common.none') }}</span>
+          </div>
+          <div class="detail-row">
+            <span class="detail-label">{{ t('notifications.columnChannel') }}</span>
+            <span>{{ detail.channelName || t('common.none') }}</span>
+          </div>
+          <div class="detail-row">
+            <span class="detail-label">{{ t('notifications.detailContentTitle') }}</span>
+            <span>{{ detail.title || t('common.none') }}</span>
+          </div>
+          <div v-if="detail.error" class="detail-row detail-row--error">
+            <span class="detail-label">{{ t('notifications.detailError') }}</span>
+            <span class="detail-error um-mono">{{ detail.error }}</span>
+          </div>
         </div>
         <pre class="detail-content">{{ detail.content || t('common.none') }}</pre>
       </template>
@@ -262,61 +288,82 @@ const hasFilter = computed(
 .el-table :deep(.cell) {
   white-space: nowrap;
 }
-.page-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
 .retention-hint {
-  margin-bottom: 12px;
+  border-color: var(--um-border);
+  background: var(--um-bg-surface);
 }
-.filters {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin-bottom: 12px;
-  flex-wrap: wrap;
+.total-badge {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+}
+.log-time {
+  font-size: 12.5px;
+  color: var(--um-text-muted);
+}
+.log-monitor {
+  font-weight: 600;
+  color: var(--um-text-strong);
 }
 .attempts {
-  color: #909399;
+  color: var(--um-text-muted);
   font-size: 12px;
   margin-left: 6px;
 }
 .pager {
   display: flex;
   justify-content: flex-end;
-  margin-top: 14px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--um-border-subtle);
+  background: var(--um-bg-subtle);
 }
 .detail-meta {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
+}
+.detail-grid {
+  border: 1px solid var(--um-border-subtle);
+  border-radius: var(--um-radius-md);
+  background: var(--um-bg-subtle);
+  padding: 10px 14px;
 }
 .detail-row {
   display: flex;
   gap: 12px;
-  margin-bottom: 8px;
+  padding: 5px 0;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.55;
+}
+.detail-row + .detail-row {
+  border-top: 1px dashed var(--um-border-subtle);
 }
 .detail-label {
   flex: none;
-  width: 80px;
-  color: #909399;
+  width: 90px;
+  color: var(--um-text-muted);
+  font-weight: 500;
+}
+.detail-strong {
+  font-weight: 600;
+  color: var(--um-text-strong);
 }
 .detail-error {
-  color: #f56c6c;
+  color: var(--um-down-text);
+  font-size: 12.5px;
   word-break: break-all;
 }
 .detail-content {
-  margin: 8px 0 0;
-  padding: 10px 12px;
-  background: #f7f8fa;
-  border: 1px solid #ebeef5;
-  border-radius: 4px;
-  font-size: 12px;
-  font-family: inherit;
+  margin: 12px 0 0;
+  padding: 12px 14px;
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #1e293b;
+  border-radius: var(--um-radius-md);
+  font-size: 12.5px;
+  font-family: var(--um-font-mono);
+  line-height: 1.65;
   white-space: pre-wrap;
   word-break: break-word;
   max-height: 300px;

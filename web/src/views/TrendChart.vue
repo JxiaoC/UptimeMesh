@@ -65,9 +65,9 @@ const AGENT_COLORS = ['#f56c6c', '#409eff', '#67c23a', '#e6a23c', '#9b59b6', '#0
 
 // 系列名/轴名在 render() 里取 t():canvas 不会自己重渲染,语言切换由下面的 watch 触发重画。
 
-// 与 ECharts 默认悬浮提示一致的排版参数。
-const TOOLTIP_NAME_STYLE = 'font-size:12px;color:#6e7079;font-weight:400'
-const TOOLTIP_VALUE_STYLE = 'font-size:14px;color:#464646;font-weight:900'
+// 与 ECharts 悬浮提示对齐的现代排版参数。
+const TOOLTIP_NAME_STYLE = 'font-size:12px;color:#475569;font-weight:500'
+const TOOLTIP_VALUE_STYLE = 'font-size:13px;color:#0f172a;font-weight:700;font-variant-numeric:tabular-nums'
 
 const agentOf = (name: string) => props.agents.find((a) => a.name === name)
 
@@ -81,7 +81,7 @@ let valueUnits: string[] = []
 function tooltipFormatter(params: unknown): string {
   const arr = (Array.isArray(params) ? params : [params]) as { seriesName: string; seriesIndex?: number; marker: string; value: unknown; axisValueLabel?: string }[]
   if (!arr.length) return ''
-  const head = `<div style="font-size:12px;color:#6e7079;line-height:1">${esc(arr[0].axisValueLabel ?? '')}</div>`
+  const head = `<div style="font-size:12px;color:#64748b;font-weight:600;padding-bottom:6px;margin-bottom:2px;border-bottom:1px solid #f1f5f9;line-height:1.2">${esc(arr[0].axisValueLabel ?? '')}</div>`
   const rows = arr.map((p) => {
     const cls = flagClass(agentOf(p.seriesName)?.region || '')
     const flag = cls
@@ -174,7 +174,7 @@ function render() {
   // 只会完全重合。可用率口径保留延时曲线 —— 它在那边是独立的右轴口径。
   const secondSeries: echarts.SeriesOption[] = isSpeed ? [] : [{
     name: LATENCY_NAME, type: 'line', yAxisIndex: 1, smooth: true, showSymbol,
-    data: data.map((d) => d.avgLatencyMs), itemStyle: { color: '#409eff' }, lineStyle: { width: 2 },
+    data: data.map((d) => d.avgLatencyMs), itemStyle: { color: '#2563eb' }, lineStyle: { width: 2 },
   }]
 
   const names = [PRIMARY_NAME, ...secondSeries.map((s) => s.name as string), ...props.agents.map((a) => a.name)]
@@ -198,8 +198,14 @@ function render() {
   const series: echarts.SeriesOption[] = [
     {
       name: PRIMARY_NAME, type: 'line', yAxisIndex: 0, smooth: true, showSymbol,
-      data: primary, itemStyle: { color: '#67c23a' },
-      areaStyle: { color: 'rgba(103,194,58,0.12)' },
+      data: primary, itemStyle: { color: '#10b981' },
+      lineStyle: { width: 2.2 },
+      areaStyle: {
+        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: 'rgba(16, 185, 129, 0.20)' },
+          { offset: 1, color: 'rgba(16, 185, 129, 0.01)' },
+        ]),
+      },
       // 阈值虚线挂在主曲线上:它与主曲线共用左轴,标记才能落在正确的数值高度。
       ...(markLine ? { markLine } : {}),
     },
@@ -222,23 +228,39 @@ function render() {
   })
 
   chart.setOption({
-    tooltip: { trigger: 'axis', formatter: tooltipFormatter },
+    tooltip: {
+      trigger: 'axis',
+      formatter: tooltipFormatter,
+      backgroundColor: 'rgba(255, 255, 255, 0.96)',
+      borderColor: '#e2e8f0',
+      borderWidth: 1,
+      padding: [10, 14],
+      extraCssText: 'box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12); border-radius: 10px;',
+    },
     legend: {
       data: names,
       type: 'scroll',
+      top: 4,
       formatter: (name: string) => {
         const key = richKey.get(name)
         // 节点名里若含富文本语法字符({}|)就不套富文本,避免解析串味。
         return key && !/[{}|]/.test(name) ? `{${key}|}${name}` : name
       },
-      textStyle: { rich },
+      textStyle: { color: '#475569', fontSize: 12, rich },
     },
     // 右轴(延时)只给可用率口径用:速度口径下没有一条曲线挂在它上面,画出来就是
     // 一条光秃秃的「延迟(ms)」刻度,读者还得先确认"这条轴是空的"。轴数组长度保持
     // 两个不动,只把 show 关掉 —— series 的 yAxisIndex 语义(0=速度/可用率,1=延时)
     // 因此恒定,不必随口径改下标。
     grid: { left: 48, right: isSpeed ? 24 : 48, top: 70, bottom: 30 },
-    xAxis: { type: 'category', data: buckets, boundaryGap: data.length < 2 },
+    xAxis: {
+      type: 'category',
+      data: buckets,
+      boundaryGap: data.length < 2,
+      axisLine: { lineStyle: { color: '#e2e8f0' } },
+      axisTick: { lineStyle: { color: '#cbd5e1' } },
+      axisLabel: { color: '#64748b', fontSize: 11.5 },
+    },
     yAxis: [
       // 可用率固定 0~100;速度轴固定从 0 开始(速度不会为负,从非零起点读图会夸大波动),
       // 上限按数据自适应,轴名带监控配置的单位。
@@ -246,14 +268,31 @@ function render() {
         ? {
           type: 'value',
           name: `${t('chart.axisSpeed')}(${props.speedUnit || 'KB/s'})`,
+          nameTextStyle: { color: '#64748b', fontSize: 11.5 },
           min: 0,
+          axisLabel: { color: '#64748b', fontSize: 11.5 },
           splitLine: { show: false },
           // markLine 不参与轴范围计算,阈值高于所有实测速度(全线破线)时,
           // 上界要把阈值算进去,否则阈值线会画到绘图区外看不见。
           max: th == null ? undefined : ({ max }: { max: number }) => Math.max(max, th),
         }
-        : { type: 'value', name: t('chart.axisAvailability'), min: 0, max: 100, axisLabel: { formatter: '{value}%' } },
-      { type: 'value', name: t('chart.axisLatency'), splitLine: { show: false }, show: !isSpeed },
+        : {
+          type: 'value',
+          name: t('chart.axisAvailability'),
+          nameTextStyle: { color: '#64748b', fontSize: 11.5 },
+          min: 0,
+          max: 100,
+          axisLabel: { formatter: '{value}%', color: '#64748b', fontSize: 11.5 },
+          splitLine: { lineStyle: { color: '#f1f5f9', type: 'dashed' } },
+        },
+      {
+        type: 'value',
+        name: t('chart.axisLatency'),
+        nameTextStyle: { color: '#64748b', fontSize: 11.5 },
+        axisLabel: { color: '#64748b', fontSize: 11.5 },
+        splitLine: { show: false },
+        show: !isSpeed,
+      },
     ],
     series,
     // yAxis 用 replaceMerge 整体替换而不是合并。

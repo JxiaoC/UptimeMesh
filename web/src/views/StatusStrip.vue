@@ -93,22 +93,33 @@ const activeCell = () =>
   display: block;
   width: 6px;
   height: 20px;
-  border-radius: 2px;
+  border-radius: 2.5px;
   flex: none;
-  transition: transform 0.08s ease, box-shadow 0.08s ease, filter 0.08s ease;
+  transition: transform 0.1s ease, box-shadow 0.1s ease, filter 0.1s ease;
 }
-.bar.up { background: #67c23a; }
+.bar.up {
+  background: var(--um-up);
+}
 /* 破线但还没判 DOWN:黄色预警 */
-.bar.breach { background: #e6a23c; }
+.bar.breach {
+  background: var(--um-breach);
+}
 /* 已判 DOWN:红色故障 */
-.bar.down { background: #f56c6c; }
-.bar.unknown { background: #c0c4cc; }
+.bar.down {
+  background: var(--um-down);
+}
+.bar.unknown {
+  background: #cbd5e1;
+}
 /* 悬停高亮:轻微放大并描边,放大期间压过相邻色块 */
 .bar.active {
-  transform: scaleX(1.6) scaleY(1.12);
-  box-shadow: 0 0 0 1px #fff, 0 0 4px rgba(0, 0, 0, 0.3);
-  filter: brightness(1.08);
-  z-index: 1;
+  transform: scaleX(1.55) scaleY(1.14);
+  box-shadow: 0 0 0 1.5px #ffffff, 0 2px 6px rgba(15, 23, 42, 0.28);
+  filter: brightness(1.06);
+  z-index: 2;
 }
-.empty { color: #909399; font-size: 12px; }
+.empty {
+  color: var(--um-text-faint);
+  font-size: 12px;
+}
 </style>

@@ -10,6 +10,7 @@ import { openMonitorDetail } from '../utils/monitorDetailDialog'
 import MonitorFormDialog from './MonitorFormDialog.vue'
 import MonitorStateTag from './MonitorStateTag.vue'
 import StatusStrip from './StatusStrip.vue'
+import UmIcon from '../components/UmIcon.vue'
 import { flagClass, regionName } from '../utils/region'
 
 // 组件名是 MainLayout 里 <keep-alive :include="['MonitorsView']"> 的匹配依据:
@@ -48,6 +49,13 @@ interface Monitor {
   invertMode?: boolean
   // ipVersion 是探测使用的 IP 协议族:auto(默认)/ ipv4 / ipv6;push 类型恒为空。
   ipVersion?: string
+  // 证书到期监控(仅 http):certCheck 开关;certState/certDays/certNotAfter 是
+  // 服务端观测结果(仅开启且有观测时给值),列表据此在监控名后挂证书标签。
+  certCheck?: boolean
+  certState?: string
+  certDays?: number
+  certNotAfter?: string
+  certExpiryDays?: number
   assignMode?: 'selected' | 'all' | 'exclude'
   excludedAgentIds?: string[]
   assignedAgentIds: string[]
@@ -109,6 +117,9 @@ const channels = ref<Channel[]>([])
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editing = ref<Monitor | null>(null)
+// copyFrom 非空 = 弹窗这次是「用这份配置新建一条」(操作列的复制按钮):表单预填它的配置,
+// 保存走 POST 新建。与 editing 互斥,见 MonitorFormDialog 里的 open()。
+const copyFrom = ref<Monitor | null>(null)
 // 多选:表格勾选列 + 批量操作。selectedIds 是我们自己的事实源(勾选列会带着行对象来回,
 // 而那些行对象会被实时推送换掉),行被删掉时同步清理。
 const tableRef = ref<TableInstance>()
@@ -124,6 +135,16 @@ const groupFilter = ref(ALL)
 const ENABLED = '__enabled__'
 const PAUSED = '__paused__'
 const stateFilter = ref(ALL)
+// 类型筛选:同样用 ALL 表示「全部类型」;其余取值就是监控类型本身(http/ping/tcp/push/download)。
+const typeFilter = ref(ALL)
+// 类型下拉的选项:用后端契约值当 value,文案按当前语言给 → computed(切语言即时生效)。
+const typeOptions = computed(() => [
+  { value: 'http', label: t('type.http') },
+  { value: 'ping', label: t('type.ping') },
+  { value: 'tcp', label: t('type.tcp') },
+  { value: 'push', label: t('type.push') },
+  { value: 'download', label: t('type.download') },
+])
 const groups = computed(() =>
   Array.from(new Set(monitors.value.map((m) => m.group).filter((g): g is string => !!g))).sort(),
 )
@@ -148,6 +169,7 @@ const filteredMonitors = computed(() => {
   else if (stateFilter.value === PAUSED) list = list.filter((m) => !m.enabled)
   if (groupFilter.value === UNGROUPED) list = list.filter((m) => !m.group)
   else if (groupFilter.value !== ALL) list = list.filter((m) => m.group === groupFilter.value)
+  if (typeFilter.value !== ALL) list = list.filter((m) => m.type === typeFilter.value)
   const kw = appliedKeyword.value
   if (!kw) return list
   return list.filter(
@@ -158,6 +180,7 @@ const filteredMonitors = computed(() => {
 const emptyText = computed(() => {
   if (appliedKeyword.value) return t('monitors.emptyNoMatch')
   if (!monitors.value.length) return t('monitors.emptyNone')
+  if (typeFilter.value !== ALL) return t('monitors.emptyType')
   if (stateFilter.value === PAUSED) return t('monitors.emptyPaused')
   if (stateFilter.value === ENABLED) return t('monitors.emptyEnabled')
   return t('monitors.emptyGroup')
@@ -534,6 +557,37 @@ function upsertMonitors(rows: MonitorRow[]) {
   monitors.value = [...next.values()].sort(byRank)
 }
 
+// CertFlipPush 是 cert_flipped 推送的载荷(与 webhub.CertFlippedData 同构)。
+interface CertFlipPush {
+  monitorId: string
+  certState?: string
+  certDays?: number
+  certNotAfter?: string
+  certThreshold?: number
+  event?: string
+}
+
+// applyCertFlip 把证书翻转落到那一行:证书字段属于"配置行"里的展示字段
+// (与 monitor_changed 的一行同源),而 monitors 是 shallowRef + markRaw(见顶部说明),
+// 就地改字段不会触发渲染 —— 因此换一个**新行对象**并换数组。
+// 证书翻转是**边沿触发**的(跨过阈值才发一次),不像轮次定稿那样每轮都来,
+// 所以这里整表重渲染一次是可接受的;仅当确实命中该行时才换数组,免得白渲染。
+function applyCertFlip(push: CertFlipPush) {
+  let changed = false
+  monitors.value = monitors.value.map((m) => {
+    if (m.id !== push.monitorId) return m
+    changed = true
+    return markRaw({
+      ...m,
+      certState: push.certState,
+      certDays: push.certDays,
+      certNotAfter: push.certNotAfter,
+      certExpiryDays: push.certThreshold ?? m.certExpiryDays,
+    })
+  })
+  if (changed) void nextTick(() => tableRef.value?.doLayout?.())
+}
+
 function removeMonitor(monitorId: string) {
   const row = monitors.value.find((m) => m.id === monitorId)
   monitors.value = monitors.value.filter((m) => m.id !== monitorId)
@@ -637,6 +691,10 @@ onMounted(() => {
       ids.forEach(removeMonitor)
     }),
     onRealtime('agent_changed', () => { void loadAgents() }),
+    // 证书到期提醒翻转(CERT_EXPIRING/CERT_RENEWED):把证书字段落到那一行的配置对象上
+    // (certState/certDays/certNotAfter 属于"配置行"里的展示字段,随 monitor_changed 一起换行),
+    // 列表页的证书标签随之出现/消失,不必等下一次配置对齐。
+    onRealtime('cert_flipped', (d) => applyCertFlip(d as CertFlipPush)),
     // 状态条快照(应答本页的请求,分块到达):一块一块地落,页面上的色块随之长出来。
     onRealtime('monitor_strips', (d) => applyStrips(d as StripsData)),
   ]
@@ -723,6 +781,22 @@ function targetText(row: Monitor): string {
   return row.targetHost || ''
 }
 
+// certTagText 监控名后的证书标签文本(仅证书即将到期/已过期时返回非空):
+// 剩余天数 >= 阈值时不显示(与「非 auto 才显示 IP 版本标签」同款克制,不占位不加噪)。
+function certTagText(row: Monitor): string {
+  if (!row.certCheck || row.certState !== 'EXPIRING') return ''
+  const days = row.certDays ?? 0
+  return days < 0 ? t('monitors.certTagExpired') : t('monitors.certTag', { days })
+}
+
+// certTagTip 证书标签的悬停说明(到期时间与阈值)。
+function certTagTip(row: Monitor): string {
+  const days = row.certDays ?? 0
+  const notAfter = row.certNotAfter || ''
+  if (days < 0) return t('monitors.certTagTipExpired', { notAfter })
+  return t('monitors.certTagTip', { days, notAfter, threshold: row.certExpiryDays ?? 0 })
+}
+
 // refresh 手动刷新:配置整表拉一次,色块也要重新要一次(用户点"刷新"就是想要
 // 眼前这份数据是最新的,不能只刷新一半)。
 function refresh() {
@@ -732,10 +806,20 @@ function refresh() {
 
 function create() {
   editing.value = null
+  copyFrom.value = null
   dialogVisible.value = true
 }
 function edit(m: Monitor) {
   editing.value = { ...m }
+  copyFrom.value = null
+  dialogVisible.value = true
+}
+// copy 复制:用这一行的配置**新建**一条(操作列的复制按钮)。
+// 与 edit 的区别只在表单的落点:editing 为 null ⇒ 保存走 POST 新建;copyFrom 让表单
+// 预填来源的整份配置(名称加后缀、不带来源的上报令牌 —— 令牌由服务端在新建时生成)。
+function copy(m: Monitor) {
+  editing.value = null
+  copyFrom.value = { ...m }
   dialogVisible.value = true
 }
 async function toggle(m: Monitor) {
@@ -840,96 +924,118 @@ async function bulkRemove() {
 </script>
 
 <template>
-  <div ref="rootRef">
-    <div style="display: flex; justify-content: space-between; align-items: center">
-      <h3>{{ t('nav.monitors') }}</h3>
-      <div style="display: flex; align-items: center">
-        <el-input
-          v-model="keyword"
-          :placeholder="t('monitors.searchPlaceholder')"
-          clearable
-          style="width: 200px; margin-right: 12px"
-        />
-        <el-select v-model="groupFilter" style="width: 160px; margin-right: 12px" :placeholder="t('monitors.groupPlaceholder')">
-          <el-option :label="t('monitors.allGroups')" :value="ALL" />
-          <el-option v-for="g in groups" :key="g" :label="g" :value="g" />
-          <el-option v-if="hasUngrouped" :label="t('common.ungrouped')" :value="UNGROUPED" />
-        </el-select>
-        <el-select v-model="stateFilter" style="width: 120px; margin-right: 12px" :placeholder="t('monitors.statePlaceholder')">
-          <el-option :label="t('monitors.allStates')" :value="ALL" />
-          <el-option :label="t('monitors.stateEnabled')" :value="ENABLED" />
-          <el-option :label="t('monitors.statePaused')" :value="PAUSED" />
-        </el-select>
-        <el-button :loading="loading" @click="refresh">{{ t('common.refresh') }}</el-button>
-        <el-button type="primary" @click="create">{{ t('monitors.newMonitor') }}</el-button>
+  <div ref="rootRef" class="um-page monitors-page">
+    <div class="um-page-head">
+      <div class="um-page-title-wrap">
+        <span class="um-page-icon"><UmIcon name="monitors" :size="18" /></span>
+        <h2 class="um-page-title">{{ t('nav.monitors') }}</h2>
       </div>
-    </div>
-    <div class="bulk-bar">
-      <span class="bulk-count">
-        <!-- 计数里「已选 N 项」的 N 是加粗的,故走 i18n-t 的具名插槽 -->
-        <i18n-t keypath="monitors.selectedSummary" scope="global">
-          <template #selected><b>{{ selectedIds.length }}</b></template>
-          <template #total>{{ monitors.length }}</template>
-        </i18n-t>
-        <span
-          v-if="groupFilter !== ALL || stateFilter !== ALL || appliedKeyword"
-          class="muted"
-        >{{ t('monitors.filteredCount', { count: filteredMonitors.length }) }}</span>
-        <span v-if="hiddenSelected > 0" class="muted">{{ t('monitors.hiddenSelected', { count: hiddenSelected }) }}</span>
-      </span>
-      <div>
-        <el-button size="small" :disabled="!filteredMonitors.length || allVisibleSelected" @click="selectAll">
-          {{ t('monitors.selectAll') }}
+      <div class="um-page-actions">
+        <el-button :loading="loading" @click="refresh">
+          <UmIcon name="refresh" :size="14" />
+          <span>{{ t('common.refresh') }}</span>
         </el-button>
-        <el-button size="small" :disabled="!filteredMonitors.length" @click="invertSelection">{{ t('monitors.invertSelection') }}</el-button>
-        <el-button size="small" :disabled="!selectedIds.length" @click="clearSelection">{{ t('monitors.clearSelection') }}</el-button>
-        <el-button
-          size="small"
-          type="warning"
-          plain
-          :loading="bulkAction === 'pause'"
-          :disabled="bulkRunning || !pausableMonitors.length"
-          @click="bulkToggle(false)"
-        >
-          {{ t('common.pause') }} ({{ pausableMonitors.length }})
-        </el-button>
-        <el-button
-          size="small"
-          type="success"
-          plain
-          :loading="bulkAction === 'resume'"
-          :disabled="bulkRunning || !resumableMonitors.length"
-          @click="bulkToggle(true)"
-        >
-          {{ t('common.resume') }} ({{ resumableMonitors.length }})
-        </el-button>
-        <el-button
-          size="small"
-          type="danger"
-          plain
-          :loading="bulkAction === 'delete'"
-          :disabled="bulkRunning || !selectedIds.length"
-          @click="bulkRemove"
-        >
-          {{ t('common.delete') }} ({{ selectedIds.length }})
+        <el-button type="primary" @click="create">
+          <UmIcon name="plus" :size="15" />
+          <span>{{ t('monitors.newMonitor') }}</span>
         </el-button>
       </div>
     </div>
-    <el-table
-      ref="tableRef"
-      class="mon-table"
-      :data="filteredMonitors"
-      row-key="id"
-      v-loading="loading"
-      :empty-text="emptyText"
-      @selection-change="onSelectionChange"
-    >
-      <el-table-column type="selection" width="42" :reserve-selection="true" />
-      <!-- 状态列 120px:实测(真实页面字体 Noto Sans SC)最长的一种标签是英文 push 监控的
-           「Awaiting push」—— 标签自身 ≈ 95px(文字 79 + 标签内边距/边框 16),加上单元格
-           左右内边距 24px ⇒ 需要 ≈ 119px。缩到 116px 实测这一种标签就出省略号了,
-           120px 留了一点富余。 -->
-      <el-table-column :label="t('monitors.columnState')" width="120">
+
+    <div class="um-surface">
+      <div class="um-toolbar">
+        <div class="um-toolbar-filters">
+          <el-input
+            v-model="keyword"
+            :placeholder="t('monitors.searchPlaceholder')"
+            clearable
+            class="filter-search"
+          >
+            <template #prefix>
+              <UmIcon name="search" :size="14" />
+            </template>
+          </el-input>
+          <el-select v-model="groupFilter" class="filter-group" :placeholder="t('monitors.groupPlaceholder')">
+            <el-option :label="t('monitors.allGroups')" :value="ALL" />
+            <el-option v-for="g in groups" :key="g" :label="g" :value="g" />
+            <el-option v-if="hasUngrouped" :label="t('common.ungrouped')" :value="UNGROUPED" />
+          </el-select>
+          <el-select v-model="stateFilter" class="filter-state" :placeholder="t('monitors.statePlaceholder')">
+            <el-option :label="t('monitors.allStates')" :value="ALL" />
+            <el-option :label="t('monitors.stateEnabled')" :value="ENABLED" />
+            <el-option :label="t('monitors.statePaused')" :value="PAUSED" />
+          </el-select>
+          <!-- 类型筛选:与分组/状态同一套过滤链,空结果提示按类型区分。 -->
+          <el-select v-model="typeFilter" class="filter-type" :placeholder="t('monitors.typePlaceholder')">
+            <el-option :label="t('monitors.allTypes')" :value="ALL" />
+            <el-option v-for="opt in typeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+          </el-select>
+        </div>
+      </div>
+
+      <div class="bulk-bar" :class="{ 'has-selection': selectedIds.length > 0 }">
+        <span class="bulk-count um-tabular">
+          <!-- 计数里「已选 N 项」的 N 是加粗的,故走 i18n-t 的具名插槽 -->
+          <i18n-t keypath="monitors.selectedSummary" scope="global">
+            <template #selected><b>{{ selectedIds.length }}</b></template>
+            <template #total>{{ monitors.length }}</template>
+          </i18n-t>
+          <span
+            v-if="groupFilter !== ALL || stateFilter !== ALL || typeFilter !== ALL || appliedKeyword"
+            class="muted"
+          >{{ t('monitors.filteredCount', { count: filteredMonitors.length }) }}</span>
+          <span v-if="hiddenSelected > 0" class="muted">{{ t('monitors.hiddenSelected', { count: hiddenSelected }) }}</span>
+        </span>
+        <div class="bulk-actions">
+          <el-button size="small" :disabled="!filteredMonitors.length || allVisibleSelected" @click="selectAll">
+            {{ t('monitors.selectAll') }}
+          </el-button>
+          <el-button size="small" :disabled="!filteredMonitors.length" @click="invertSelection">{{ t('monitors.invertSelection') }}</el-button>
+          <el-button size="small" :disabled="!selectedIds.length" @click="clearSelection">{{ t('monitors.clearSelection') }}</el-button>
+          <span class="bulk-sep" />
+          <el-button
+            size="small"
+            type="warning"
+            plain
+            :loading="bulkAction === 'pause'"
+            :disabled="bulkRunning || !pausableMonitors.length"
+            @click="bulkToggle(false)"
+          >
+            {{ t('common.pause') }} ({{ pausableMonitors.length }})
+          </el-button>
+          <el-button
+            size="small"
+            type="success"
+            plain
+            :loading="bulkAction === 'resume'"
+            :disabled="bulkRunning || !resumableMonitors.length"
+            @click="bulkToggle(true)"
+          >
+            {{ t('common.resume') }} ({{ resumableMonitors.length }})
+          </el-button>
+          <el-button
+            size="small"
+            type="danger"
+            plain
+            :loading="bulkAction === 'delete'"
+            :disabled="bulkRunning || !selectedIds.length"
+            @click="bulkRemove"
+          >
+            {{ t('common.delete') }} ({{ selectedIds.length }})
+          </el-button>
+        </div>
+      </div>
+      <el-table
+        ref="tableRef"
+        class="mon-table"
+        :data="filteredMonitors"
+        row-key="id"
+        v-loading="loading"
+        :empty-text="emptyText"
+        @selection-change="onSelectionChange"
+      >
+        <el-table-column type="selection" width="42" :reserve-selection="true" />
+        <el-table-column :label="t('monitors.columnState')" width="124">
         <template #default="{ row }">
           <!-- 状态标签自己做叶子组件:插槽里只读稳定的 id/type,实时状态由组件内部查 live 表,
                这样"某行状态变了"不会连累整张表重渲染(见脚本顶部说明)。 -->
@@ -949,6 +1055,12 @@ async function bulkRemove() {
           >
             {{ row.name }}
           </a>
+          <!-- 证书即将到期/已过期时在名字后挂一个警示标签(正常时不显示,不占位)。 -->
+          <el-tooltip v-if="certTagText(row)" :content="certTagTip(row)" placement="top">
+            <el-tag size="small" type="danger" effect="light" class="cert-tag">
+              {{ certTagText(row) }}
+            </el-tag>
+          </el-tooltip>
         </template>
       </el-table-column>
       <el-table-column :label="t('monitors.columnGroup')" width="110" show-overflow-tooltip>
@@ -979,30 +1091,34 @@ async function bulkRemove() {
           </div>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnTarget')" min-width="130" show-overflow-tooltip>
+      <el-table-column :label="t('monitors.columnTarget')" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
-          {{ targetText(row) }}
+          <span class="target-cell um-mono">{{ targetText(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnPeriod')" width="76">
-        <template #default="{ row }">{{ row.period }}s</template>
-      </el-table-column>
-      <el-table-column :label="t('monitors.columnThreshold')" width="150">
+      <el-table-column :label="t('monitors.columnPeriod')" width="78">
         <template #default="{ row }">
-          <!-- 下载速度监控的阈值是速度:数值后面跟单位(KB/s | MB/s)而不是 %。 -->
-          <template v-if="row.type === 'download'">
-            {{ t('monitors.thresholdCellSpeed', {
-              threshold: row.threshold, unit: row.speedUnit || 'KB/s', consecutive: row.consecutive,
-            }) }}
-          </template>
-          <!-- 外部上报没有可用率阈值(每轮只有一个样本,非成功即失败):这一列对它
-               表示的是"连续几轮没有成功上报就告警",失联判定 = 周期 × 该轮数。 -->
-          <template v-else-if="row.type === 'push'">
-            {{ t('monitors.thresholdCellPush', { consecutive: row.consecutive }) }}
-          </template>
-          <template v-else>
-            {{ t('monitors.thresholdCell', { threshold: row.threshold, consecutive: row.consecutive }) }}
-          </template>
+          <span class="period-cell um-tabular">{{ row.period }}s</span>
+        </template>
+      </el-table-column>
+      <el-table-column :label="t('monitors.columnThreshold')" width="154">
+        <template #default="{ row }">
+          <span class="threshold-cell um-tabular">
+            <!-- 下载速度监控的阈值是速度:数值后面跟单位(KB/s | MB/s)而不是 %。 -->
+            <template v-if="row.type === 'download'">
+              {{ t('monitors.thresholdCellSpeed', {
+                threshold: row.threshold, unit: row.speedUnit || 'KB/s', consecutive: row.consecutive,
+              }) }}
+            </template>
+            <!-- 外部上报没有可用率阈值(每轮只有一个样本,非成功即失败):这一列对它
+                 表示的是"连续几轮没有成功上报就告警",失联判定 = 周期 × 该轮数。 -->
+            <template v-else-if="row.type === 'push'">
+              {{ t('monitors.thresholdCellPush', { consecutive: row.consecutive }) }}
+            </template>
+            <template v-else>
+              {{ t('monitors.thresholdCell', { threshold: row.threshold, consecutive: row.consecutive }) }}
+            </template>
+          </span>
         </template>
       </el-table-column>
       <el-table-column :label="t('monitors.columnRecentStatus')" :width="stripColumnWidth">
@@ -1073,16 +1189,24 @@ async function bulkRemove() {
       <!-- 操作列不再用 el-table 的 fixed="right":那会让 EP 把整张表判成「复杂表」
            (isComplex),从而关掉原生 tr:hover、改用 JS(防抖 30ms + rAF)加 .hover-row 类，
            鼠标扫过列表时高亮不跟手。改为自己把这列贴住右边(class-name 见样式区),
-           表格保持「非复杂表」:原生 :hover 即时高亮,EP 那条 JS 路径整条不再触发。 -->
+           表格保持「非复杂表」:原生 :hover 即时高亮,EP 那条 JS 路径整条不再触发。
+           宽度 230 → 306px:加入「复制」后四个按钮(编辑/复制/暂停|恢复/删除)必须同一行
+           —— 实测英文文案更宽(Edit / Copy / Pause / Delete),230px 会把最后一个按钮挤到
+           第二行(见 .scratch/monitor-copy/verify-copy.mjs 的实测列宽)。 -->
       <el-table-column
         :label="t('monitors.columnActions')"
-        width="230"
+        width="306"
         class-name="col-actions"
         label-class-name="col-actions"
       >
         <template #default="{ row }">
           <div class="row-actions">
             <el-button size="small" @click="edit(row)">{{ t('common.edit') }}</el-button>
+            <!-- 复制:不落库、不请求后端,直接把这一行的配置预填进「新建监控」弹窗,
+                 用户改完点保存才 POST 新建一条。 -->
+            <el-button size="small" :title="t('monitors.copyTip')" @click="copy(row)">
+              {{ t('common.copy') }}
+            </el-button>
             <el-button
               size="small"
               :type="row.enabled ? 'warning' : 'success'"
@@ -1097,10 +1221,13 @@ async function bulkRemove() {
           </div>
         </template>
       </el-table-column>
-    </el-table>
+      </el-table>
+    </div>
+
     <MonitorFormDialog
       v-model="dialogVisible"
       :editing="editing"
+      :copy-from="copyFrom"
       :agents="agents"
       :channels="channels"
       :groups="groups"
@@ -1110,32 +1237,105 @@ async function bulkRemove() {
 </template>
 
 <style scoped>
+.filter-search {
+  width: 240px;
+}
+.filter-group {
+  width: 170px;
+}
+.filter-state {
+  width: 136px;
+}
+.filter-type {
+  width: 148px;
+}
+
 .bulk-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin: 12px 0;
-  padding: 8px 12px;
-  background: var(--el-fill-color-light);
-  border-radius: 4px;
+  gap: 10px;
+  padding: 9px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--um-border-subtle);
+  transition: background-color 0.15s ease;
 }
+
+.bulk-bar.has-selection {
+  background: #eff6ff;
+  border-bottom-color: #dbeafe;
+}
+
 .bulk-count {
   font-size: 13px;
-  color: var(--el-text-color-regular);
+  color: var(--um-text-body);
 }
-.mon-link {
+
+.bulk-count b {
   color: var(--el-color-primary);
+  font-weight: 700;
+}
+
+.bulk-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bulk-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
+}
+
+.bulk-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--um-border-strong);
+}
+
+.mon-link {
+  color: var(--um-text-strong);
   text-decoration: none;
-  font-weight: 500;
+  font-weight: 600;
+  transition: color 0.14s ease;
 }
 .mon-link:hover {
+  color: var(--el-color-primary);
   text-decoration: underline;
 }
+
+.target-cell {
+  font-size: 12.5px;
+  color: var(--um-text-muted);
+}
+
+.period-cell {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--um-text-body);
+}
+
+.threshold-cell {
+  font-size: 12.5px;
+  color: var(--um-text-muted);
+}
+
+/* 证书到期标签:紧跟在监控名后,不换行(与类型列标签同款紧凑)。 */
+.cert-tag {
+  margin-left: 6px;
+  white-space: nowrap;
+}
+
 .muted {
-  color: #909399;
+  color: var(--um-text-faint);
   font-size: 12px;
+  margin-left: 6px;
+}
+
+.mon-table :deep(td.el-table__cell .muted) {
+  margin-left: 0;
 }
 /* 操作列自己贴住右边(替代 el-table 的 fixed="right"):只要表里有一列 fixed,EP 就把整张表
    判成「复杂表」(store/watcher.mjs 的 isComplex),于是既不挂 .el-table--enable-row-hover
@@ -1150,13 +1350,18 @@ async function bulkRemove() {
   position: sticky;
   right: 0;
   z-index: calc(var(--el-table-index) + 1);
-  background: inherit; /* 取行背景(不透明白底):横向滚动时下层内容不会透出来 */
+  background: #ffffff;
+  box-shadow: -8px 0 12px -10px rgba(15, 23, 42, 0.12);
+}
+.el-table :deep(tr:hover > td.col-actions) {
+  background: #f8fafc;
 }
 .el-table :deep(th.col-actions) {
   position: sticky;
   right: 0;
   z-index: calc(var(--el-table-index) + 1);
   background-color: var(--el-table-header-bg-color);
+  box-shadow: -8px 0 12px -10px rgba(15, 23, 42, 0.12);
 }
 /* 监控少于 100 行时 EP 会加上 .el-table--enable-row-transition(行单元格 250ms 背景过渡),
    那会把「即时」变成「淡入」;高亮的开关本来就该跟着指针走,故一并关掉。 */
@@ -1219,19 +1424,19 @@ async function bulkRemove() {
 .strip-legend {
   margin-left: 10px;
   font-size: 11px;
-  font-weight: 400;
-  color: var(--el-text-color-secondary);
+  font-weight: 500;
+  color: var(--um-text-muted);
 }
 .strip-legend .dot {
   display: inline-block;
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: 2.5px;
   margin: 0 3px 0 8px;
   vertical-align: middle;
 }
-.strip-legend .dot.up { background: #67c23a; }
-.strip-legend .dot.breach { background: #e6a23c; }
-.strip-legend .dot.down { background: #f56c6c; }
-.strip-legend .dot.unknown { background: #c0c4cc; }
+.strip-legend .dot.up { background: var(--um-up); }
+.strip-legend .dot.breach { background: var(--um-breach); }
+.strip-legend .dot.down { background: var(--um-down); }
+.strip-legend .dot.unknown { background: #cbd5e1; }
 </style>

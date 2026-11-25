@@ -6,6 +6,7 @@ import { http } from '../api/http'
 import { connected } from '../api/realtime'
 import { confirmBox } from '../utils/confirm'
 import { flagClass, regionName, regionOptions } from '../utils/region'
+import UmIcon from '../components/UmIcon.vue'
 
 interface Agent {
   id: string
@@ -349,13 +350,29 @@ async function copyInstall() {
     ElMessage.warning(t('agents.clipboardDenied'))
   }
 }
+const agentCounts = computed(() => {
+  let online = 0
+  let offline = 0
+  let pending = 0
+  for (const a of agents.value) {
+    if (a.status === 'pending') pending++
+    if (a.status === 'approved') {
+      if (a.online) online++
+      else offline++
+    }
+  }
+  return { total: agents.value.length, online, offline, pending }
+})
 </script>
 
 <template>
-  <div>
-    <div style="display:flex;justify-content:space-between;align-items:center">
-      <h3>{{ t('nav.agents') }}</h3>
-      <div>
+  <div class="um-page agents-page">
+    <div class="um-page-head">
+      <div class="um-page-title-wrap">
+        <span class="um-page-icon"><UmIcon name="agents" :size="18" /></span>
+        <h2 class="um-page-title">{{ t('nav.agents') }}</h2>
+      </div>
+      <div class="um-page-actions">
         <el-tooltip
           placement="top"
           :content="eligible.length
@@ -363,123 +380,172 @@ async function copyInstall() {
             : t('agents.upgradeAllNone')"
         >
           <el-button type="warning" plain :disabled="!eligible.length" @click="upgradeAll">
-            {{ t('agents.upgradeAll') }}<span v-if="eligible.length">({{ eligible.length }})</span>
+            <UmIcon name="upgrade" :size="14" />
+            <span>{{ t('agents.upgradeAll') }}<template v-if="eligible.length"> ({{ eligible.length }})</template></span>
           </el-button>
         </el-tooltip>
-        <el-button type="primary" @click="openInstall">{{ t('agents.copyInstallUninstallCmd') }}</el-button>
-        <el-button :loading="loading" @click="load()">{{ t('common.refresh') }}</el-button>
+        <el-button :loading="loading" @click="load()">
+          <UmIcon name="refresh" :size="14" />
+          <span>{{ t('common.refresh') }}</span>
+        </el-button>
+        <el-button type="primary" @click="openInstall">
+          <UmIcon name="terminal" :size="14" />
+          <span>{{ t('agents.copyInstallUninstallCmd') }}</span>
+        </el-button>
       </div>
     </div>
-    <el-table class="agents-table" :data="agents" v-loading="loading" :empty-text="t('agents.empty')">
-      <el-table-column :label="t('agents.columnName')" min-width="140">
-        <template #default="{ row }">
-          <el-tooltip :content="nameTip(row)" placement="top">
-            <div class="editable-cell" @click="openRename(row)">
-              <span class="editable-text">{{ row.name }}</span>
-            </div>
-          </el-tooltip>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('agents.columnStatus')" width="110">
-        <template #default="{ row }">
-          <el-tag :type="row.status === 'approved' ? 'success' : row.status === 'pending' ? 'warning' : 'danger'">
-            {{ statusText[row.status] }}
-          </el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('agents.columnOnline')" width="90">
-        <template #default="{ row }">
-          <span class="online-status">
-            <span class="online-dot" :class="row.online ? 'is-online' : 'is-offline'"></span>
-            {{ row.online ? t('common.online') : t('common.offline') }}
+
+    <div class="um-surface">
+      <div class="um-toolbar agent-summary-bar">
+        <div class="summary-pills um-tabular">
+          <span class="sum-pill sum-pill--neutral">
+            {{ t('overview.totalCount', { count: agentCounts.total }) }}
           </span>
-        </template>
-      </el-table-column>
-      <!-- 掉线推送:节点掉线(延迟确认后)与恢复上线都向「节点通知渠道」发 webhook。
-           仅已批准节点有语义(pending/revoked 的连接断开是正常流转),其余显示「—」。 -->
-      <el-table-column width="110">
-        <template #header>
-          <el-tooltip :content="t('agents.offlineNotifyTip')" placement="top">
-            <span>{{ t('agents.columnOfflineNotify') }}</span>
-          </el-tooltip>
-        </template>
-        <template #default="{ row }">
-          <el-switch v-if="row.status === 'approved'" size="small"
-            :model-value="row.offlineNotify"
-            :loading="togglingNotify.has(row.id)"
-            @change="(v: boolean | string | number) => toggleOfflineNotify(row, v)"
-          />
-          <span v-else class="offline-notify-na">—</span>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('agents.columnVersion')" width="170">
-        <template #default="{ row }">
-          <span>{{ row.version || '—' }}</span>
-          <el-tooltip v-if="row.upgradable" placement="top"
-            :content="t('agents.upgradableTip', { version: row.latestVersion })
-              + (row.online ? t('agents.upgradableClickable') : t('agents.upgradableOffline'))">
-            <el-tag size="small" type="warning" effect="plain" style="margin-left:6px">{{ t('agents.upgradable') }}</el-tag>
-          </el-tooltip>
-          <el-tooltip v-else-if="row.outdated" placement="top"
-            :content="t('agents.reinstallTip')">
-            <el-tag size="small" type="info" effect="plain" style="margin-left:6px">{{ t('agents.reinstall') }}</el-tag>
-          </el-tooltip>
-        </template>
-      </el-table-column>
-      <el-table-column :label="t('agents.columnPlatform')" width="130" show-overflow-tooltip>
-        <template #default="{ row }">{{ row.os }}/{{ row.arch }}</template>
-      </el-table-column>
-      <!-- 网络能力:节点自报的本机 IPv4 / IPv6 可用性,决定某条强制协议族的监控在它
-           身上能不能测出来。三态(可用 / 不可用 / 未知)不合并,见 netTagType。 -->
-      <el-table-column width="130">
-        <template #header>
-          <el-tooltip :content="t('agents.netTip')" placement="top">
-            <span>{{ t('agents.columnNet') }}</span>
-          </el-tooltip>
-        </template>
-        <template #default="{ row }">
-          <div class="net-cell">
-            <el-tag size="small" effect="plain" :type="netTagType(row.ipv4Available)">IPv4</el-tag>
-            <el-tag size="small" effect="plain" :type="netTagType(row.ipv6Available)">IPv6</el-tag>
-          </div>
-        </template>
-      </el-table-column>
-      <el-table-column prop="sourceIp" :label="t('agents.columnSourceIp')" width="130" show-overflow-tooltip />
-      <el-table-column :label="t('agents.columnRegion')" width="160">
-        <template #default="{ row }">
-          <el-tooltip :content="regionTip(row)" placement="top">
-            <div class="editable-cell" @click="openRegion(row)">
-              <span v-if="flagClass(row.region)" :class="flagClass(row.region)" />
-              <span class="editable-text" :class="regionClass(row)">{{ regionText(row) }}</span>
-              <span v-if="row.manual" class="region-manual">{{ t('agents.regionManualTag') }}</span>
+          <span class="sum-pill sum-pill--online">
+            <span class="online-dot is-online" />
+            {{ t('common.online') }} <b>{{ agentCounts.online }}</b>
+          </span>
+          <span class="sum-pill sum-pill--offline">
+            <span class="online-dot is-offline" />
+            {{ t('common.offline') }} <b>{{ agentCounts.offline }}</b>
+          </span>
+          <span v-if="agentCounts.pending > 0" class="sum-pill sum-pill--pending">
+            {{ t('agents.statusPending') }} <b>{{ agentCounts.pending }}</b>
+          </span>
+          <span v-if="eligible.length > 0" class="sum-pill sum-pill--upgrade">
+            {{ t('agents.upgradable') }} <b>{{ eligible.length }}</b>
+          </span>
+        </div>
+      </div>
+
+      <el-table class="agents-table" :data="agents" v-loading="loading" :empty-text="t('agents.empty')">
+        <el-table-column :label="t('agents.columnName')" min-width="140">
+          <template #default="{ row }">
+            <el-tooltip :content="nameTip(row)" placement="top">
+              <div class="editable-cell" @click="openRename(row)">
+                <span class="editable-text name-strong">{{ row.name }}</span>
+                <UmIcon name="edit" :size="12" class="edit-cue" />
+              </div>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('agents.columnStatus')" width="110">
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              disable-transitions
+              :type="row.status === 'approved' ? 'success' : row.status === 'pending' ? 'warning' : 'danger'"
+            >
+              {{ statusText[row.status] }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('agents.columnOnline')" width="96">
+          <template #default="{ row }">
+            <span class="online-status" :class="row.online ? 'is-online' : 'is-offline'">
+              <span class="online-dot" :class="row.online ? 'is-online' : 'is-offline'"></span>
+              {{ row.online ? t('common.online') : t('common.offline') }}
+            </span>
+          </template>
+        </el-table-column>
+        <!-- 掉线推送:节点掉线(延迟确认后)与恢复上线都向「节点通知渠道」发 webhook。
+             仅已批准节点有语义(pending/revoked 的连接断开是正常流转),其余显示「—」。 -->
+        <el-table-column width="110">
+          <template #header>
+            <el-tooltip :content="t('agents.offlineNotifyTip')" placement="top">
+              <span>{{ t('agents.columnOfflineNotify') }}</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <el-switch v-if="row.status === 'approved'" size="small"
+              :model-value="row.offlineNotify"
+              :loading="togglingNotify.has(row.id)"
+              @change="(v: boolean | string | number) => toggleOfflineNotify(row, v)"
+            />
+            <span v-else class="offline-notify-na">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('agents.columnVersion')" width="170">
+          <template #default="{ row }">
+            <span class="um-mono ver-text">{{ row.version || '—' }}</span>
+            <el-tooltip v-if="row.upgradable" placement="top"
+              :content="t('agents.upgradableTip', { version: row.latestVersion })
+                + (row.online ? t('agents.upgradableClickable') : t('agents.upgradableOffline'))">
+              <el-tag size="small" disable-transitions type="warning" effect="plain" style="margin-left:6px">{{ t('agents.upgradable') }}</el-tag>
+            </el-tooltip>
+            <el-tooltip v-else-if="row.outdated" placement="top"
+              :content="t('agents.reinstallTip')">
+              <el-tag size="small" disable-transitions type="info" effect="plain" style="margin-left:6px">{{ t('agents.reinstall') }}</el-tag>
+            </el-tooltip>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('agents.columnPlatform')" width="130" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="um-mono muted-code">{{ row.os }}/{{ row.arch }}</span>
+          </template>
+        </el-table-column>
+        <!-- 网络能力:节点自报的本机 IPv4 / IPv6 可用性,决定某条强制协议族的监控在它
+             身上能不能测出来。三态(可用 / 不可用 / 未知)不合并,见 netTagType。 -->
+        <el-table-column width="130">
+          <template #header>
+            <el-tooltip :content="t('agents.netTip')" placement="top">
+              <span>{{ t('agents.columnNet') }}</span>
+            </el-tooltip>
+          </template>
+          <template #default="{ row }">
+            <div class="net-cell">
+              <el-tag size="small" disable-transitions effect="plain" :type="netTagType(row.ipv4Available)">IPv4</el-tag>
+              <el-tag size="small" disable-transitions effect="plain" :type="netTagType(row.ipv6Available)">IPv6</el-tag>
             </div>
-          </el-tooltip>
-        </template>
-      </el-table-column>
-      <el-table-column prop="lastSeen" :label="t('agents.columnLastSeen')" width="170" show-overflow-tooltip />
-      <el-table-column :label="t('agents.columnActions')" width="210" fixed="right">
-        <template #default="{ row }">
-          <template v-if="row.status === 'pending'">
-            <el-button size="small" type="success" @click="act(row, 'approve')">{{ t('agents.approve') }}</el-button>
-            <el-button size="small" type="danger" plain
-              @click="act(row, 'reject', t('agents.rejectConfirm', { name: row.name }))">{{ t('agents.reject') }}</el-button>
           </template>
-          <template v-else-if="row.status === 'approved'">
-            <el-button v-if="row.upgradable && row.online" size="small" type="primary"
-              :loading="upgrading.has(row.id)"
-              @click="upgrade(row)">{{ t('agents.upgrade') }}</el-button>
-            <el-button size="small" type="warning" plain
-              @click="act(row, 'revoke', t('agents.revokeConfirm', { name: row.name }))">{{ t('agents.revoke') }}</el-button>
+        </el-table-column>
+        <el-table-column prop="sourceIp" :label="t('agents.columnSourceIp')" width="136" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="um-mono muted-code">{{ row.sourceIp }}</span>
           </template>
-          <template v-else>
-            <el-button size="small" type="primary" plain
-              @click="act(row, 're-approve')">{{ t('agents.reApprove') }}</el-button>
-            <el-button size="small" type="danger" plain
-              @click="remove(row)">{{ t('common.delete') }}</el-button>
+        </el-table-column>
+        <el-table-column :label="t('agents.columnRegion')" width="160">
+          <template #default="{ row }">
+            <el-tooltip :content="regionTip(row)" placement="top">
+              <div class="editable-cell" @click="openRegion(row)">
+                <span v-if="flagClass(row.region)" :class="flagClass(row.region)" />
+                <span class="editable-text" :class="regionClass(row)">{{ regionText(row) }}</span>
+                <span v-if="row.manual" class="region-manual">{{ t('agents.regionManualTag') }}</span>
+              </div>
+            </el-tooltip>
           </template>
-        </template>
-      </el-table-column>
-    </el-table>
+        </el-table-column>
+        <el-table-column prop="lastSeen" :label="t('agents.columnLastSeen')" width="186" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span class="um-mono um-tabular muted-code">{{ row.lastSeen }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('agents.columnActions')" width="210" fixed="right">
+          <template #default="{ row }">
+            <div class="row-actions">
+              <template v-if="row.status === 'pending'">
+                <el-button size="small" type="success" @click="act(row, 'approve')">{{ t('agents.approve') }}</el-button>
+                <el-button size="small" type="danger" plain
+                  @click="act(row, 'reject', t('agents.rejectConfirm', { name: row.name }))">{{ t('agents.reject') }}</el-button>
+              </template>
+              <template v-else-if="row.status === 'approved'">
+                <el-button v-if="row.upgradable && row.online" size="small" type="primary"
+                  :loading="upgrading.has(row.id)"
+                  @click="upgrade(row)">{{ t('agents.upgrade') }}</el-button>
+                <el-button size="small" type="warning" plain
+                  @click="act(row, 'revoke', t('agents.revokeConfirm', { name: row.name }))">{{ t('agents.revoke') }}</el-button>
+              </template>
+              <template v-else>
+                <el-button size="small" type="primary" plain
+                  @click="act(row, 're-approve')">{{ t('agents.reApprove') }}</el-button>
+                <el-button size="small" type="danger" plain
+                  @click="remove(row)">{{ t('common.delete') }}</el-button>
+              </template>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
+    </div>
 
     <el-dialog v-model="installVisible" :title="t('agents.installTitle')" width="640px">
       <el-segmented v-model="installMode" :options="[
@@ -488,10 +554,10 @@ async function copyInstall() {
       ]" style="margin-bottom:16px" />
       <template v-if="installMode === 'install'">
         <!-- 段落里有 <b>Linux</b>,故走 i18n-t 的具名插槽,避免把 HTML 拼进词条 -->
-        <i18n-t keypath="agents.installIntro" tag="p" scope="global" style="margin-top:0;color:#909399;font-size:13px">
+        <i18n-t keypath="agents.installIntro" tag="p" scope="global" class="dialog-hint">
           <template #linux><b>Linux</b></template>
         </i18n-t>
-        <el-form label-width="90px">
+        <el-form label-width="auto">
           <el-form-item :label="t('agents.installServer')">
             <el-input v-model="installForm.server" :placeholder="t('agents.installServerPlaceholder')" />
           </el-form-item>
@@ -502,28 +568,22 @@ async function copyInstall() {
             <el-input v-model="installForm.name" :placeholder="t('agents.installNamePlaceholder')" />
           </el-form-item>
         </el-form>
-        <el-input
-          :model-value="installCmd"
-          type="textarea"
-          :rows="3"
-          readonly
-          style="font-family:monospace"
-        />
+        <pre class="cmd-block um-mono">{{ installCmd || '—' }}</pre>
       </template>
       <template v-else>
         <p class="dialog-hint">{{ t('agents.uninstallIntro') }}</p>
-        <el-input
-          :model-value="uninstallCmd"
-          type="textarea"
-          :rows="2"
-          readonly
-          style="font-family:monospace"
-        />
+        <pre class="cmd-block um-mono">{{ uninstallCmd }}</pre>
       </template>
       <template #footer>
         <el-button @click="installVisible = false">{{ t('common.close') }}</el-button>
-        <el-button v-if="installMode === 'install'" type="primary" :disabled="!installCmd" @click="copyInstall">{{ t('agents.copyCommand') }}</el-button>
-        <el-button v-else type="danger" @click="copyUninstall">{{ t('agents.copyUninstallCommand') }}</el-button>
+        <el-button v-if="installMode === 'install'" type="primary" :disabled="!installCmd" @click="copyInstall">
+          <UmIcon name="copy" :size="14" />
+          <span>{{ t('agents.copyCommand') }}</span>
+        </el-button>
+        <el-button v-else type="danger" @click="copyUninstall">
+          <UmIcon name="copy" :size="14" />
+          <span>{{ t('agents.copyUninstallCommand') }}</span>
+        </el-button>
       </template>
     </el-dialog>
 
@@ -558,6 +618,50 @@ async function copyInstall() {
 </template>
 
 <style scoped>
+.agent-summary-bar {
+  padding: 11px 16px;
+  background: var(--um-bg-subtle);
+}
+.summary-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sum-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  border: 1px solid var(--um-border);
+  background: #ffffff;
+  color: var(--um-text-body);
+}
+.sum-pill b {
+  font-weight: 700;
+}
+.sum-pill--online {
+  background: var(--um-up-bg);
+  border-color: var(--um-up-border);
+  color: var(--um-up-text);
+}
+.sum-pill--offline {
+  color: var(--um-text-muted);
+}
+.sum-pill--pending {
+  background: var(--um-breach-bg);
+  border-color: var(--um-breach-border);
+  color: var(--um-breach-text);
+}
+.sum-pill--upgrade {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+  color: #1d4ed8;
+}
+
 /* 节点列表:所有列一律单行 —— 只要有一列折行,整行行高就被撑起来,行高参差不齐
    (英文文案比中文长得多,尤其明显)。放不下的内容由 .cell 自带的
    overflow:hidden + text-overflow:ellipsis 省略,可省略的列(平台/来源 IP/最近心跳)
@@ -575,15 +679,46 @@ async function copyInstall() {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.name-strong {
+  font-weight: 600;
+  color: var(--um-text-strong);
+}
+.edit-cue {
+  opacity: 0;
+  color: var(--el-color-primary);
+  transition: opacity 0.14s ease;
+}
+.editable-cell:hover .edit-cue {
+  opacity: 1;
+}
+.ver-text {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--um-text-body);
+}
+.muted-code {
+  font-size: 12.5px;
+  color: var(--um-text-muted);
+}
+
 /* el-badge 的圆点绝对定位在容器顶边,无法与文字垂直对齐,改用普通圆点。 */
 .online-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.online-status.is-online {
+  color: var(--um-up-text);
+}
+.online-status.is-offline {
+  color: var(--um-text-muted);
 }
 /* 未批准行的「—」占位:次要色,与可用开关在视觉上区分开。 */
 .offline-notify-na {
-  color: var(--el-text-color-secondary);
+  color: var(--um-text-faint);
 }
 .online-dot {
   width: 8px;
@@ -592,10 +727,11 @@ async function copyInstall() {
   flex: none;
 }
 .online-dot.is-online {
-  background: var(--el-color-success);
+  background: var(--um-up);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
 }
 .online-dot.is-offline {
-  background: var(--el-color-info);
+  background: #cbd5e1;
 }
 /* 可就地编辑的单元格(节点名、地域):点击弹窗修改。放不下时在自己的宽度内省略,
    国旗与「手动」标记不参与收缩(否则会被压扁),完整取值由悬停提示给出。 */
@@ -605,6 +741,7 @@ async function copyInstall() {
   gap: 6px;
   cursor: pointer;
   max-width: 100%;
+  transition: color 0.14s ease;
 }
 .editable-cell .fi,
 .editable-cell .region-manual {
@@ -616,33 +753,58 @@ async function copyInstall() {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.editable-cell:hover {
+.editable-cell:hover,
+.editable-cell:hover .name-strong {
   color: var(--el-color-primary);
 }
 .editable-cell .fi {
   border-radius: 2px;
-  font-size: 16px;
+  font-size: 15px;
   line-height: 1;
 }
 .region-empty {
-  color: var(--el-text-color-secondary);
+  color: var(--um-text-faint);
 }
 /* 内网来源:说明的是「在哪张网」而不是国家,故用次要色与「未知」区分开 */
 .region-scope {
-  color: var(--el-text-color-regular);
+  color: var(--um-text-body);
 }
 .region-manual {
   font-size: 11px;
-  color: var(--el-color-warning);
-  border: 1px solid var(--el-color-warning-light-5);
-  border-radius: 3px;
-  padding: 0 3px;
+  color: var(--um-breach-text);
+  background: var(--um-breach-bg);
+  border: 1px solid var(--um-breach-border);
+  border-radius: 4px;
+  padding: 0 4px;
   line-height: 16px;
 }
+.row-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+:deep(.row-actions .el-button + .el-button) {
+  margin-left: 0;
+}
 .dialog-hint {
-  margin: 0 0 12px;
-  color: #909399;
+  margin: 0 0 14px;
+  color: var(--um-text-muted);
   font-size: 13px;
+  line-height: 1.65;
+}
+.cmd-block {
+  margin: 6px 0 0;
+  padding: 12px 14px;
+  background: #0f172a;
+  color: #e2e8f0;
+  border: 1px solid #1e293b;
+  border-radius: var(--um-radius-md);
+  font-size: 12.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: all;
 }
 .net-cell {
   display: inline-flex;

@@ -8,6 +8,9 @@ export default {
     allStates: '全部状态',
     stateEnabled: '启用中',
     statePaused: '已暂停',
+    // 类型筛选:与表单里的类型单选同一套取值(http / ping / tcp / push / download)。
+    typePlaceholder: '类型',
+    allTypes: '全部类型',
     newMonitor: '新建监控',
     selectedSummary: '已选 {selected} 项 / 共 {total} 个监控',
     filteredCount: '(当前列表 {count} 项)',
@@ -25,6 +28,8 @@ export default {
     columnRecentStatus: '最近状态',
     columnAgents: '指派节点',
     columnActions: '操作',
+    // 操作列「复制」按钮:悬停说明复制做了什么(不落库,只是拿这份配置开新建弹窗)。
+    copyTip: '用这条监控的配置新建一条(不改动原监控)',
     invertTag: '反转',
     invertTip: '反转模式:探测失败算正常、探测成功算故障',
     ipVersionTip: '探测使用该 IP 协议族',
@@ -36,11 +41,17 @@ export default {
     legendDown: '不达标',
     allAgents: '所有节点',
     excludePrefix: '排除',
+    // 证书到期标签(仅 http + 开启证书监控 + 已低于阈值时显示在监控名后)。
+    certTag: '证书 {days} 天',
+    certTagExpired: '证书已过期',
+    certTagTip: 'TLS 证书剩余 {days} 天,到期时间 {notAfter}(提醒阈值 {threshold} 天)',
+    certTagTipExpired: 'TLS 证书已于 {notAfter} 过期',
     emptyNoMatch: '没有匹配的监控(换个关键字,或清空搜索)',
     emptyNone: '暂无监控,点击右上角新建',
     emptyPaused: '没有已暂停的监控',
     emptyEnabled: '没有启用中的监控',
     emptyGroup: '该分组下暂无监控',
+    emptyType: '该类型下暂无监控',
     msgPaused: '已暂停',
     msgResumed: '已恢复,将立即执行一次检测',
     deleteConfirm: '确定删除监控「{name}」?其历史轮次与结果将一并清除。',
@@ -54,6 +65,9 @@ export default {
   monitorForm: {
     createTitle: '新建监控',
     editTitle: '编辑监控',
+    // ---- 复制(列表页操作列的复制按钮):用现有监控的配置开新建弹窗 ----
+    copyNameSuffix: '(副本)',
+    copyTip: '以下配置复制自「{name}」,保存后会新建一条监控,原监控不受影响。',
     type: '类型',
     pushUrlLabel: '上报地址',
     // 与 <code> 标签混排的段落走 <i18n-t> 的具名插槽,插槽名即这里的参数名。
@@ -82,6 +96,17 @@ export default {
     jsonExpectedPlaceholder: '期望值',    jsonAssertHelp: '使用 JSON 查询解析并提取服务器 JSON 响应中的特定数据,或者,如果不期望得到 JSON 响应,则可使用 "$" 获取原始响应。然后将结果转为字符串并与期望值进行字符串比较。有关更多文档,请参阅 {jsonataOrg},亦可使用 {tryIt} 来尝试查询。查询结果必须是单个值(数组/对象无法比较,可用 [0] 或 $count() 之类的聚合);表达式留空表示不做该断言。',
     jsonataTryIt: '在线测试',
     ignoreTls: '忽略证书校验(自签证书)',
+    // ---- 证书到期监控(仅 HTTP(S))----
+    certCheck: '证书监控',
+    certCheckLabel: '监控证书到期',
+    certExpiryDays: '证书到期提醒阈值(天)',
+    certExpiryDaysTip: '证书剩余有效期低于该天数即发送证书到期通知(1~365 天)',
+    certCheckTip: '开启后,每轮探测会一并读取目标 TLS 证书的到期时间;剩余天数低于阈值时按独立事件发送证书到期通知,证书续期恢复后再发一次恢复通知。',
+    certNodesOld: '另有 {count} 个在线节点版本过旧(不回报证书信息),证书监控在它们身上不会生效。请在「节点」页一键升级。',
+    // 测试面板里的证书信息
+    certTestLine: '证书剩余 {days} 天(到期 {notAfter})',
+    certTestExpired: '证书已于 {notAfter} 过期',
+    onlyHttpCert: '证书监控仅对 HTTP(S) 监控可用',
     // ---- 下载速度监控(download):请求侧与 HTTP 一致,判定换成速度阈值 ----
     downloadUrl: '文件下载地址',
     downloadTip: '每轮各节点把该文件完整下载一遍并测速(只统计字节数与耗时,不落盘、不保留正文);HTTP 2xx 视为下载成功,本次平均速度低于阈值即算低于阈值。测速按节点串行:一轮里同一时刻只有一个节点在下载(避免同时下载互相压带宽),因此一轮耗时随节点数变长。',

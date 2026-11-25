@@ -5,6 +5,7 @@ import MonitorDetailPanel from './MonitorDetailPanel.vue'
 import MonitorDetailTags from './MonitorDetailTags.vue'
 import MonitorFormDialog from './MonitorFormDialog.vue'
 import type { Agent } from './MonitorFormDialog.vue'
+import UmIcon from '../components/UmIcon.vue'
 import { closeMonitorDetail, detailMonitorId } from '../utils/monitorDetailDialog'
 import { http } from '../api/http'
 
@@ -113,8 +114,9 @@ async function refreshDetailRow() {
         <MonitorDetailTags :monitor="loaded" />
         <!-- 直接编辑当前监控:表单弹窗嵌在详情弹窗之上(el-dialog 默认遮罩互不冲突),
              保存后详情面板按新配置重挂。 -->
-        <el-button size="small" style="margin-left:auto" @click="openEdit">
-          {{ t('common.edit') }}
+        <el-button size="small" class="dlg-edit-btn" @click="openEdit">
+          <UmIcon name="edit" :size="13" />
+          <span>{{ t('common.edit') }}</span>
         </el-button>
       </div>
     </template>
@@ -152,21 +154,22 @@ async function refreshDetailRow() {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding-right: 24px;
+  gap: 10px;
+  padding-right: 32px;
 }
 .dlg-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--um-text-strong);
 }
-/* 详情内容较高:限制弹窗体高,内容自己滚,避免弹窗顶出视口。
-   注意 el-dialog 开了 append-to-body:整个弹窗被 teleport 到 body,`class="detail-dialog"`
-   的 scoped 属性落在 .el-overlay 上,`.detail-dialog :deep(.el-dialog__body)` 匹配不到
-   弹窗内层(实测 padding 仍是 0)。所以正文的内边距写在 MonitorDetailPanel 自己的根节点上
-   (见那边的 .detail-panel--dialog),这里只用 :global 兜住"限高"这一条。 */
+.dlg-edit-btn {
+  margin-left: auto;
+}
 :global(.detail-dialog .el-dialog__body) {
   max-height: 78vh;
   overflow: auto;
+  background: var(--um-bg-canvas);
+  padding: 14px 16px;
 }
 </style>

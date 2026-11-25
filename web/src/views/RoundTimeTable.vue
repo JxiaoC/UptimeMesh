@@ -204,7 +204,7 @@ const popupItems = computed(() => {
     <el-table-column v-if="showChange" :label="t('detail.columnChange')" width="224">
       <template #default="{ row }">
         <div class="change-cell">
-          <el-tag size="small" :type="row.toState === 'DOWN' ? 'danger' : 'success'">
+          <el-tag size="small" disable-transitions :type="row.toState === 'DOWN' ? 'danger' : 'success'">
             {{ row.fromState }} → {{ row.toState }}
           </el-tag>
           <!-- 只有恢复行有值:durationSec 由后端在恢复落记录时算好(上一条报错到此刻的
@@ -213,7 +213,7 @@ const popupItems = computed(() => {
                悬停提示说清这个数的起止点(判 DOWN → 恢复),否则"持续 5 分钟"到底
                从哪算起只能猜。 -->
           <el-tooltip v-if="durationOf(row)" :content="t('common.alertDurationTip')" placement="top">
-            <el-tag size="small" type="info" effect="plain" class="duration-tag">
+            <el-tag size="small" type="info" effect="plain" disable-transitions class="duration-tag">
               {{ t('common.durationTag', { duration: durationOf(row) }) }}
             </el-tag>
           </el-tooltip>
@@ -226,10 +226,14 @@ const popupItems = computed(() => {
       :prop="timeField || 'scheduledAt'"
       :label="t(timeField === 'changedAt' ? 'overview.columnChangedAt' : 'detail.columnScheduledAt')"
       width="150"
-    />
+    >
+      <template #default="{ row }">
+        <span class="time-cell um-mono um-tabular">{{ row[timeField || 'scheduledAt'] }}</span>
+      </template>
+    </el-table-column>
     <el-table-column :label="t('detail.columnState')" width="78">
       <template #default="{ row }">
-        <el-tag size="small" :type="stateTag(row).type">{{ stateTag(row).text }}</el-tag>
+        <el-tag size="small" disable-transitions :type="stateTag(row).type">{{ stateTag(row).text }}</el-tag>
       </template>
     </el-table-column>
     <el-table-column
@@ -238,16 +242,16 @@ const popupItems = computed(() => {
     >
       <template #default="{ row }">
         <template v-if="row.state === 'UNKNOWN'">
-          <span style="color:#909399">{{ t('detail.noValidSamples') }}</span>
+          <span class="muted-text">{{ t('detail.noValidSamples') }}</span>
         </template>
         <!-- 下载速度监控:判定值是本轮平均速度(单位随监控配置)。
              可下载率(成功/有效)照旧一并给出,便于区分"下不下来"与"下得够不够快"。 -->
         <template v-else-if="speedUnit">
-          <div>{{ formatSpeed(row.avgSpeedKbps, speedUnit) || '—' }}</div>
-          <div style="font-size:12px;color:#909399">{{ row.success }}/{{ row.valid }}</div>
+          <div class="um-tabular metric-primary">{{ formatSpeed(row.avgSpeedKbps, speedUnit) || '—' }}</div>
+          <div class="um-tabular metric-sub">{{ row.success }}/{{ row.valid }}</div>
         </template>
         <template v-else>
-          <span>{{ row.success }}/{{ row.valid }} = {{ row.successRate.toFixed(1) }}%</span>
+          <span class="um-tabular metric-primary">{{ row.success }}/{{ row.valid }} = {{ row.successRate.toFixed(1) }}%</span>
         </template>
       </template>
     </el-table-column>
@@ -267,7 +271,7 @@ const popupItems = computed(() => {
             :content="regionName(agentRegion(l.agentId))"
             placement="top"
           >
-            <el-tag size="small" :type="lineTagType(l)" class="agent-tag">
+            <el-tag size="small" disable-transitions :type="lineTagType(l)" class="agent-tag">
               <span
                 v-if="flagClass(agentRegion(l.agentId))"
                 :class="flagClass(agentRegion(l.agentId))"
@@ -275,9 +279,9 @@ const popupItems = computed(() => {
               />{{ agentName(l.agentId) }}
             </el-tag>
           </el-tooltip>
-          <el-tag v-else size="small" :type="lineTagType(l)" class="agent-tag">{{ agentName(l.agentId) }}</el-tag>
+          <el-tag v-else size="small" disable-transitions :type="lineTagType(l)" class="agent-tag">{{ agentName(l.agentId) }}</el-tag>
           <span class="agent-sum">{{ lineSummary(l) }}</span>
-          <el-tag v-if="l.late" size="small" type="warning" class="late-tag">{{ t('detail.late') }}</el-tag>
+          <el-tag v-if="l.late" size="small" disable-transitions type="warning" class="late-tag">{{ t('detail.late') }}</el-tag>
         </div>
       </template>
     </el-table-column>
@@ -317,6 +321,24 @@ const popupItems = computed(() => {
 /* 时长卡与方向标签同色系但更淡:它是补充信息,不该抢「恢复」这个结论的注意力。 */
 .duration-tag { font-variant-numeric: tabular-nums; }
 
+.time-cell {
+  font-size: 12px;
+  color: var(--um-text-muted);
+}
+.muted-text {
+  color: var(--um-text-faint);
+  font-size: 12px;
+}
+.metric-primary {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--um-text-body);
+}
+.metric-sub {
+  font-size: 11.5px;
+  color: var(--um-text-faint);
+}
+
 /* 节点明细:一个节点一行、一律单行。标签不参与收缩(flex:none),超长节点名的
    省略号打在标签内部 —— el-tag 是 inline-flex,只靠外层 text-overflow 会切掉半截字
    (渠道页同款处理);摘要占满剩余宽度并省略。整行可点,悬停摘要变主色示意。 */
@@ -326,7 +348,14 @@ const popupItems = computed(() => {
   gap: 6px;
   min-width: 0;
   line-height: 20px;
+  padding: 2px 4px;
+  margin: 1px -4px;
+  border-radius: 5px;
   cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.agent-line:hover {
+  background-color: var(--um-bg-muted);
 }
 .agent-tag { flex: none; max-width: 100%; }
 .agent-line .agent-tag :deep(.el-tag__content) {
@@ -341,9 +370,11 @@ const popupItems = computed(() => {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  font-size: 12.5px;
+  color: var(--um-text-body);
   font-variant-numeric: tabular-nums;
 }
-.agent-line--fail .agent-sum { color: #f56c6c; }
+.agent-line--fail .agent-sum { color: var(--um-down-text); }
 .agent-line:hover .agent-sum { color: var(--el-color-primary); }
 .late-tag { flex: none; }
 /* 弹窗正文:完整内容允许折行,无空格的长报错串也能断行。 */

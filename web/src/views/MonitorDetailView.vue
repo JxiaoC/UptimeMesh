@@ -33,19 +33,31 @@ function goBack() {
 </script>
 
 <template>
-  <div>
-    <el-page-header
-      @back="goBack"
-      :content="monitor ? monitor.name : t('monitorDetail.title')"
-      style="margin-bottom:16px"
-    >
-      <template #extra>
-        <MonitorDetailTags :monitor="monitor" />
-      </template>
-    </el-page-header>
+  <div class="um-page detail-page">
+    <div class="um-surface detail-page-head">
+      <el-page-header
+        @back="goBack"
+        :content="monitor ? monitor.name : t('monitorDetail.title')"
+      >
+        <template #extra>
+          <MonitorDetailTags :monitor="monitor" />
+        </template>
+      </el-page-header>
+    </div>
     <MonitorDetailPanel
       :monitor-id="mid"
       @loaded="(m) => (monitor = m as Record<string, any>)"
     />
   </div>
 </template>
+
+<style scoped>
+.detail-page-head {
+  padding: 14px 20px;
+}
+.detail-page-head :deep(.el-page-header__content) {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--um-text-strong);
+}
+</style>

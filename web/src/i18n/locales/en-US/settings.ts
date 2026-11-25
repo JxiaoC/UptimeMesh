@@ -90,6 +90,10 @@ const settings: typeof zhSettings = {
         agents: '- APAC-1: failed (HTTP 502)\n- US-2: OK (18 ms)',
         // {{duration}} 的预览示例:仅恢复(UP)事件有值,发送时按实际秒数折算。
         duration: '5 min 30 s',
+        certDays: '3',
+        certNotAfter: '2026-10-16 10:00:00',
+        certThreshold: '7',
+        agentName: 'Beijing-node-01',
       },
     },
     events: {
@@ -98,6 +102,8 @@ const settings: typeof zhSettings = {
       TEST: 'Test message (TEST)',
       AGENT_DOWN: 'Agent offline (AGENT_DOWN)',
       AGENT_UP: 'Agent back online (AGENT_UP)',
+      CERT_EXPIRING: 'Certificate expiring (CERT_EXPIRING)',
+      CERT_RENEWED: 'Certificate renewed (CERT_RENEWED)',
     },
     db: {
       // On demand: entering the settings page does not measure automatically (the backend has to COUNT(*) every table); usage is fetched only when "View usage" is clicked.

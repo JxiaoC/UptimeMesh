@@ -1,11 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { LANGUAGES, setLocale, useLocale } from '../i18n'
+import UmIcon from './UmIcon.vue'
 
 /**
  * 语言切换:放在后台顶部栏右上角(登录页也放一个,便于首次访问时切换)。
  * 显示当前语言的自称(简体中文 / English),下拉里标出当前项为禁用态。
  */
+withDefaults(
+  defineProps<{
+    variant?: 'light' | 'dark'
+  }>(),
+  {
+    variant: 'light',
+  },
+)
+
 const { locale } = useLocale()
 const current = computed(() => LANGUAGES.find((l) => l.code === locale.value) ?? LANGUAGES[0])
 
@@ -17,9 +27,16 @@ function onSelect(code: unknown) {
 
 <template>
   <el-dropdown trigger="click" @command="onSelect">
-    <span class="locale-switch" :title="`Language: ${current.label}`">
-      {{ current.label }}<i class="caret" />
-    </span>
+    <button
+      type="button"
+      class="locale-switch"
+      :class="{ 'is-dark': variant === 'dark' }"
+      :title="`Language: ${current.label}`"
+    >
+      <UmIcon name="globe" :size="14" />
+      <span>{{ current.label }}</span>
+      <i class="caret" />
+    </button>
     <template #dropdown>
       <el-dropdown-menu>
         <el-dropdown-item
@@ -39,21 +56,44 @@ function onSelect(code: unknown) {
 .locale-switch {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--um-border);
+  background: #ffffff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--um-text-body);
   cursor: pointer;
-  font-size: 13px;
-  color: #606266;
   outline: none;
+  transition: all 0.15s ease;
 }
 .locale-switch:hover {
+  border-color: #cbd5e1;
+  background: #f8fafc;
   color: var(--el-color-primary);
+}
+.locale-switch.is-dark {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #e2e8f0;
+  backdrop-filter: blur(8px);
+}
+.locale-switch.is-dark:hover {
+  background: rgba(255, 255, 255, 0.15);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
 }
 /* 下拉箭头用 CSS 画:不引 @element-plus/icons-vue(它只是 element-plus 的传递依赖) */
 .caret {
   width: 0;
   height: 0;
-  border-left: 4px solid transparent;
-  border-right: 4px solid transparent;
+  margin-left: 1px;
+  border-left: 3.5px solid transparent;
+  border-right: 3.5px solid transparent;
   border-top: 4px solid currentColor;
+  opacity: 0.7;
 }
 </style>

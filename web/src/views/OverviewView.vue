@@ -7,6 +7,7 @@ import { connected, onRealtime } from '../api/realtime'
 import { formatSpeed, fromKbps, toKbps } from '../utils/speed'
 import { formatDuration } from '../utils/duration'
 import { openMonitorDetail } from '../utils/monitorDetailDialog'
+import UmIcon from '../components/UmIcon.vue'
 
 interface AgentTile { agentId: string; ok: boolean; latencyMs: number; error: string }
 interface AgentFull { id: string; name: string; status: string; online: boolean }
@@ -497,67 +498,92 @@ const groupedItems = computed(() => {
     items: sortBySeverity(byGroup.get(key) ?? []),
   }))
 })
+
+function pct(part: number, total: number): string {
+  if (total <= 0 || part <= 0) return '0%'
+  return `${Math.max(2, Math.round((part / total) * 1000) / 10)}%`
+}
 </script>
 
 <template>
-  <div v-loading="loading">
-    <div style="display: flex; justify-content: space-between; align-items: center">
-      <h3>{{ t('nav.overview') }}</h3>
-      <el-button size="small" @click="() => loadSnapshot()">{{ t('common.refresh') }}</el-button>
+  <div v-loading="loading" class="um-page overview-page">
+    <div class="um-page-head">
+      <div class="um-page-title-wrap">
+        <span class="um-page-icon"><UmIcon name="overview" :size="18" /></span>
+        <h2 class="um-page-title">{{ t('nav.overview') }}</h2>
+      </div>
+      <div class="um-page-actions">
+        <el-button @click="() => loadSnapshot()">
+          <UmIcon name="refresh" :size="14" />
+          <span>{{ t('common.refresh') }}</span>
+        </el-button>
+      </div>
     </div>
-    <el-row :gutter="16" class="stats-row">
-      <el-col :span="8">
-        <el-card shadow="never" class="stats-card">
-          <template #header>
-            <div class="stats-head">
-              <b>{{ t('nav.agents') }}</b>
-              <span class="stats-total">{{ t('overview.totalCount', { count: nodeCounts.total }) }}</span>
-            </div>
-          </template>
-          <div class="stats">
-            <div class="stat">
-              <span class="stat-val ok">{{ nodeCounts.online }}</span>
-              <span class="stat-lbl">{{ t('common.online') }}</span>
-            </div>
-            <div class="stat">
-              <span class="stat-val off">{{ nodeCounts.offline }}</span>
-              <span class="stat-lbl">{{ t('common.offline') }}</span>
-            </div>
+
+    <div class="stats-row">
+      <el-card shadow="never" class="stats-card">
+        <template #header>
+          <div class="stats-head">
+            <UmIcon name="agents" :size="16" class="head-ico" />
+            <b>{{ t('nav.agents') }}</b>
+            <span class="stats-total">{{ t('overview.totalCount', { count: nodeCounts.total }) }}</span>
           </div>
-        </el-card>
-      </el-col>
-      <el-col :span="16">
-        <el-card shadow="never" class="stats-card">
-          <template #header>
-            <div class="stats-head">
-              <b>{{ t('nav.monitors') }}</b>
-              <span class="stats-total">{{ t('overview.totalCount', { count: monitorCounts.total }) }}</span>
-            </div>
-          </template>
-          <div class="stats">
-            <div class="stat">
-              <span class="stat-val ok">{{ monitorCounts.up }}</span>
-              <span class="stat-lbl">{{ t('overview.statUp') }}</span>
-            </div>
-            <div class="stat">
-              <span class="stat-val bad">{{ monitorCounts.down }}</span>
-              <span class="stat-lbl">{{ t('overview.statDown') }}</span>
-            </div>
-            <div class="stat">
-              <span class="stat-val unknown">{{ monitorCounts.unknown }}</span>
-              <span class="stat-lbl">{{ t('overview.statUnknown') }}</span>
-            </div>
-            <div class="stat" :title="t('overview.pausedHint')">
-              <span class="stat-val paused">{{ monitorCounts.paused }}</span>
-              <span class="stat-lbl">{{ t('overview.statPaused') }}</span>
-            </div>
+        </template>
+        <div class="stats stats-2">
+          <div class="stat stat-tile is-ok">
+            <span class="stat-val ok um-tabular">{{ nodeCounts.online }}</span>
+            <span class="stat-lbl">{{ t('common.online') }}</span>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+          <div class="stat stat-tile is-warn">
+            <span class="stat-val off um-tabular">{{ nodeCounts.offline }}</span>
+            <span class="stat-lbl">{{ t('common.offline') }}</span>
+          </div>
+        </div>
+        <div class="health-bar" aria-hidden="true">
+          <span class="seg ok" :style="{ width: pct(nodeCounts.online, nodeCounts.total) }" />
+          <span class="seg off" :style="{ width: pct(nodeCounts.offline, nodeCounts.total) }" />
+        </div>
+      </el-card>
+
+      <el-card shadow="never" class="stats-card">
+        <template #header>
+          <div class="stats-head">
+            <UmIcon name="monitors" :size="16" class="head-ico" />
+            <b>{{ t('nav.monitors') }}</b>
+            <span class="stats-total">{{ t('overview.totalCount', { count: monitorCounts.total }) }}</span>
+          </div>
+        </template>
+        <div class="stats stats-4">
+          <div class="stat stat-tile is-ok">
+            <span class="stat-val ok um-tabular">{{ monitorCounts.up }}</span>
+            <span class="stat-lbl">{{ t('overview.statUp') }}</span>
+          </div>
+          <div class="stat stat-tile is-bad" :class="{ 'has-alert': monitorCounts.down > 0 }">
+            <span class="stat-val bad um-tabular">{{ monitorCounts.down }}</span>
+            <span class="stat-lbl">{{ t('overview.statDown') }}</span>
+          </div>
+          <div class="stat stat-tile is-muted">
+            <span class="stat-val unknown um-tabular">{{ monitorCounts.unknown }}</span>
+            <span class="stat-lbl">{{ t('overview.statUnknown') }}</span>
+          </div>
+          <div class="stat stat-tile is-paused" :title="t('overview.pausedHint')">
+            <span class="stat-val paused um-tabular">{{ monitorCounts.paused }}</span>
+            <span class="stat-lbl">{{ t('overview.statPaused') }}</span>
+          </div>
+        </div>
+        <div class="health-bar" aria-hidden="true">
+          <span class="seg ok" :style="{ width: pct(monitorCounts.up, monitorCounts.total) }" />
+          <span class="seg bad" :style="{ width: pct(monitorCounts.down, monitorCounts.total) }" />
+          <span class="seg unknown" :style="{ width: pct(monitorCounts.unknown, monitorCounts.total) }" />
+          <span class="seg paused" :style="{ width: pct(monitorCounts.paused, monitorCounts.total) }" />
+        </div>
+      </el-card>
+    </div>
+
     <el-card shadow="never" class="changes-card">
       <template #header>
         <div class="stats-head">
+          <UmIcon name="clock" :size="16" class="head-ico" />
           <b>{{ t('monitorDetail.stateChangesTitle') }}</b>
           <span class="stats-total">{{ t('overview.recentChangesTip', { count: changes.length }) }}</span>
         </div>
@@ -609,151 +635,617 @@ const groupedItems = computed(() => {
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="changedAt" :label="t('overview.columnChangedAt')" width="170" />
-        <el-table-column :label="t('overview.columnMetric')" width="140">
+        <el-table-column prop="changedAt" :label="t('overview.columnChangedAt')" width="176">
+          <template #default="{ row }">
+            <span class="change-time um-mono um-tabular">{{ row.changedAt }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('overview.columnMetric')" width="144">
           <template #default="{ row }">
             <!-- 这张表混着各种类型:成功率监控显示本次成功率,下载速度监控显示本轮平均速度。 -->
-            <span v-if="changeMetricText(row) != null">{{ changeMetricText(row) }}</span>
-            <span v-else>{{ t('common.none') }}</span>
+            <span v-if="changeMetricText(row) != null" class="change-metric um-tabular">{{ changeMetricText(row) }}</span>
+            <span v-else class="text-faint">{{ t('common.none') }}</span>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
-    <el-empty v-if="!loading && items.length === 0" :description="emptyText" />
+
+    <div v-if="!loading && items.length === 0" class="um-surface empty-box">
+      <el-empty :description="emptyText" />
+    </div>
+
     <div v-for="g in groupedItems" :key="g.key" class="group-wrap">
       <el-card shadow="never" class="group-card">
         <template #header>
           <div class="group-head">
+            <span class="group-bar" />
             <b>{{ g.name }}</b>
-            <el-tag size="small" type="info">
+            <span class="group-count um-tabular">
               {{ t('overview.groupMonitorCount', { count: g.items.length }) }}
-            </el-tag>
+            </span>
           </div>
         </template>
-        <el-row :gutter="16">
-          <el-col v-for="m in g.items" :key="m.id" :span="8" style="margin-bottom: 16px">
-            <el-card shadow="hover" class="mon-card" @click="openDetail(m.id)">
-              <div class="card-head">
-                <span class="dot" :class="cardState(m).toLowerCase()" />
-                <b>{{ m.name }}</b>
-                <el-tag size="small" :type="stateMap[cardState(m)]?.type || 'info'" style="margin-left:auto">
-                  {{ stateMap[cardState(m)]?.text || cardState(m) }}
-                </el-tag>
+        <div class="mon-grid">
+          <div
+            v-for="m in g.items"
+            :key="m.id"
+            class="mon-card"
+            :class="`state-${cardState(m).toLowerCase()}`"
+            @click="openDetail(m.id)"
+          >
+            <div class="card-head">
+              <span class="dot" :class="cardState(m).toLowerCase()" />
+              <b :title="m.name">{{ m.name }}</b>
+              <el-tag
+                size="small"
+                disable-transitions
+                :type="stateMap[cardState(m)]?.type || 'info'"
+                class="card-state-tag"
+              >
+                {{ stateMap[cardState(m)]?.text || cardState(m) }}
+              </el-tag>
+            </div>
+
+            <div class="card-sub" :title="`${m.type.toUpperCase()} · ${m.url}`">
+              <span class="proto-badge">{{ m.type.toUpperCase() }}</span>
+              <span v-if="m.url" class="sub-url um-mono">{{ m.url }}</span>
+              <span class="sub-period um-tabular">{{ t('overview.everyPeriod', { period: m.period }) }}</span>
+            </div>
+
+            <div class="card-metrics um-tabular">
+              <div>
+                <div class="val-line">
+                  <span class="val">{{ m.availability24h ?? '—' }}</span><span class="unit">%</span>
+                </div>
+                <span class="lbl">{{ t('overview.availability24h') }}</span>
               </div>
-              <div class="card-sub">
-                {{ m.type.toUpperCase() }} · {{ m.url }} · {{ t('overview.everyPeriod', { period: m.period }) }}
+              <div>
+                <div class="val-line">
+                  <span class="val">{{ m.availability7d ?? '—' }}</span><span class="unit">%</span>
+                </div>
+                <span class="lbl">{{ t('overview.availability7d') }}</span>
               </div>
-              <div class="card-metrics">
-                <div>
-                  <span class="val">{{ m.availability24h ?? '—' }}</span><span class="unit">%</span><br />
-                  <span class="lbl">{{ t('overview.availability24h') }}</span>
+              <div>
+                <div class="val-line">
+                  <span class="val">{{ m.availability30d ?? '—' }}</span><span class="unit">%</span>
                 </div>
-                <div>
-                  <span class="val">{{ m.availability7d ?? '—' }}</span><span class="unit">%</span><br />
-                  <span class="lbl">{{ t('overview.availability7d') }}</span>
-                </div>
-                <div>
-                  <span class="val">{{ m.availability30d ?? '—' }}</span><span class="unit">%</span><br />
-                  <span class="lbl">{{ t('overview.availability30d') }}</span>
-                </div>
-                <div>
-                  <span class="val">{{ lastMetricText(m) }}</span><span class="unit">{{ m.type === 'download' ? '' : '%' }}</span><br />
-                  <span class="lbl">{{ m.type === 'download' ? t('overview.lastSpeed') : t('overview.lastSuccessRate') }}</span>
-                </div>
-                <div>
-                  <span class="val">{{ m.latencyMs || '—' }}</span><span class="unit">ms</span><br />
-                  <span class="lbl">{{ t('overview.lastLatency') }}</span>
-                </div>
+                <span class="lbl">{{ t('overview.availability30d') }}</span>
               </div>
-              <div class="card-agents">
-                <el-tooltip v-for="a in m.agents" :key="a.agentId"
-                  :content="a.ok ? `${a.latencyMs}ms` : (a.error || t('common.failed'))">
-                  <span class="adot" :class="{ bad: !a.ok }">{{ agentName(a.agentId) }}</span>
-                </el-tooltip>
+              <div>
+                <div class="val-line">
+                  <span class="val">{{ lastMetricText(m) }}</span><span v-if="m.type !== 'download'" class="unit">%</span>
+                </div>
+                <span class="lbl">{{ m.type === 'download' ? t('overview.lastSpeed') : t('overview.lastSuccessRate') }}</span>
               </div>
-            </el-card>
-          </el-col>
-        </el-row>
+              <div>
+                <div class="val-line">
+                  <span class="val">{{ m.latencyMs || '—' }}</span><span class="unit">ms</span>
+                </div>
+                <span class="lbl">{{ t('overview.lastLatency') }}</span>
+              </div>
+            </div>
+
+            <div v-if="m.agents?.length" class="card-agents">
+              <el-tooltip
+                v-for="a in m.agents"
+                :key="a.agentId"
+                :content="a.ok ? `${a.latencyMs}ms` : (a.error || t('common.failed'))"
+                placement="top"
+              >
+                <span class="adot" :class="{ bad: !a.ok }">{{ agentName(a.agentId) }}</span>
+              </el-tooltip>
+            </div>
+          </div>
+        </div>
       </el-card>
     </div>
   </div>
 </template>
 
 <style scoped>
-.stats-row { margin-bottom: 16px; }
-.stats-card :deep(.el-card__header) { padding: 12px 20px; }
-.stats-card :deep(.el-card__body) { padding: 16px 20px; }
-.stats-head { display: flex; align-items: baseline; gap: 8px; }
-.stats-head b { font-size: 15px; }
-.stats-total { color: #909399; font-size: 12px; }
-.stats { display: flex; gap: 40px; }
-.stat { display: flex; flex-direction: column; align-items: flex-start; }
-.stat-val { font-size: 26px; font-weight: 600; line-height: 1.2; }
-.stat-lbl { font-size: 12px; color: #909399; margin-top: 2px; }
-.stat-val.ok { color: #67c23a; }
-.stat-val.bad { color: #f56c6c; }
-.stat-val.unknown { color: #909399; }
-.stat-val.paused { color: #c0c4cc; }
-.stat-val.off { color: #e6a23c; }
+.stats-row {
+  display: grid;
+  grid-template-columns: minmax(280px, 1fr) minmax(0, 2fr);
+  gap: 16px;
+}
+
+@media (max-width: 960px) {
+  .stats-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.stats-card :deep(.el-card__header) {
+  padding: 14px 18px;
+  background: #ffffff;
+}
+
+.stats-card :deep(.el-card__body) {
+  padding: 14px 18px 16px;
+}
+
+.stats-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.head-ico {
+  color: var(--el-color-primary);
+}
+
+.stats-head b {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--um-text-strong);
+}
+
+.stats-total {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+  background: var(--um-bg-subtle);
+  border: 1px solid var(--um-border-subtle);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.stats {
+  display: grid;
+  gap: 10px;
+}
+
+.stats-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.stats-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 640px) {
+  .stats-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.stat {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 10px 13px;
+  border-radius: 10px;
+  background: var(--um-bg-subtle);
+  border: 1px solid var(--um-border-subtle);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.stat-tile.is-ok {
+  background: linear-gradient(180deg, rgba(236, 253, 245, 0.6) 0%, rgba(248, 250, 252, 0.7) 100%);
+  border-color: rgba(16, 185, 129, 0.18);
+}
+
+.stat-tile.is-bad.has-alert {
+  background: linear-gradient(180deg, rgba(254, 242, 242, 0.85) 0%, rgba(254, 226, 226, 0.35) 100%);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+.stat-val {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.stat-lbl {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+  margin-top: 4px;
+}
+
+.stat-val.ok {
+  color: var(--um-up);
+}
+.stat-val.bad {
+  color: var(--um-down);
+}
+.stat-val.unknown {
+  color: #64748b;
+}
+.stat-val.paused {
+  color: #94a3b8;
+}
+.stat-val.off {
+  color: var(--um-breach);
+}
+
+.health-bar {
+  display: flex;
+  height: 5px;
+  margin-top: 12px;
+  border-radius: 999px;
+  background: #edf2f7;
+  overflow: hidden;
+  gap: 2px;
+}
+
+.health-bar .seg {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+.health-bar .seg.ok {
+  background: var(--um-up);
+}
+.health-bar .seg.bad {
+  background: var(--um-down);
+}
+.health-bar .seg.off {
+  background: var(--um-breach);
+}
+.health-bar .seg.unknown {
+  background: #94a3b8;
+}
+.health-bar .seg.paused {
+  background: #cbd5e1;
+}
+
 /* 最近状态变动记录:紧跟顶部汇总,是"刚刚发生了什么"的第一落点。 */
-.changes-card { margin-bottom: 16px; }
-.changes-card :deep(.el-card__header) { padding: 12px 20px; }
-.changes-card :deep(.el-card__body) { padding: 8px 12px 4px; }
+.changes-card :deep(.el-card__header) {
+  padding: 14px 18px;
+}
+
+.changes-card :deep(.el-card__body) {
+  padding: 0;
+}
+
 /* 点一行进该监控详情(卡片列表里看不到的暂停监控,也从这里进得去)。 */
-.changes-card :deep(.el-table__row) { cursor: pointer; }
+.changes-card :deep(.el-table__row) {
+  cursor: pointer;
+}
+
 /* 整行左侧色条:红=报错、绿=恢复(与名称旁的状态点/标签同色)。 */
-.changes-card :deep(.el-table__row.row-down td:first-child) { box-shadow: inset 3px 0 0 #f56c6c; }
-.changes-card :deep(.el-table__row.row-up td:first-child) { box-shadow: inset 3px 0 0 #67c23a; }
+.changes-card :deep(.el-table__row.row-down td:first-child) {
+  box-shadow: inset 3px 0 0 var(--um-down);
+}
+.changes-card :deep(.el-table__row.row-up td:first-child) {
+  box-shadow: inset 3px 0 0 var(--um-up);
+}
+
 /* 监控名 + 状态点 + 结论标签挤在一格:名称过长时省略,标签与圆点不参与收缩。
    刻意**不加 flex-wrap**:加了之后浏览器按"内容原宽"决定换行,长监控名会把
    「恢复 + 持续时长」两张卡顶到第二行(名称明明可以省略号收掉)。不换行 + 名称
    min-width:0 收起,才是这一格原本的语义;标签 flex:none 保证它们先于名称被保住。 */
-.change-cell { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.change-cell > .el-tag { flex: none; }
+.change-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.change-cell > .el-tag {
+  flex: none;
+}
+
 /* 时长卡:等宽数字(时长在表里成列时才不会跳),颜色更淡 ——
    它是补充信息,不抢「报错 / 恢复」这个结论的注意力。 */
-.duration-tag { flex: none; font-variant-numeric: tabular-nums; }
+.duration-tag {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
 .change-name {
-  font-weight: 500;
+  font-weight: 600;
+  color: var(--um-text-strong);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.change-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.change-dot.up { background: #67c23a; }
-.change-dot.down { background: #f56c6c; }
-.group-wrap { margin-bottom: 16px; }
-.group-card :deep(.el-card__header) { padding: 12px 20px; background: #fafafa; }
-.group-card :deep(.el-card__body) { padding-bottom: 0; }
-.group-head { display: flex; align-items: center; gap: 8px; }
-.group-head b { font-size: 15px; }
-.mon-card { cursor: pointer; }
-.card-head { display: flex; align-items: center; gap: 8px; }
-.card-sub {
-  color: #909399; font-size: 12px; margin: 6px 0 10px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+
+.change-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
 }
-.dot { width: 10px; height: 10px; border-radius: 50%; background: #909399; }
-.dot.up { background: #67c23a; }
-/* 黄色预警:低于阈值但还没判 DOWN(与列表页状态条图例同一个 #e6a23c)。 */
-.dot.breach { background: #e6a23c; }
-.dot.down { background: #f56c6c; }
-.dot.unknown { background: #909399; }
-.dot.paused { background: #c0c4cc; }
+.change-dot.up {
+  background: var(--um-up);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16);
+}
+.change-dot.down {
+  background: var(--um-down);
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.16);
+}
+
+.change-time {
+  font-size: 12.5px;
+  color: var(--um-text-muted);
+}
+
+.change-metric {
+  font-weight: 600;
+  color: var(--um-text-body);
+}
+
+.text-faint {
+  color: var(--um-text-faint);
+}
+
+.empty-box {
+  padding: 28px 16px;
+}
+
+.group-card :deep(.el-card__header) {
+  padding: 13px 18px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+}
+
+.group-card :deep(.el-card__body) {
+  padding: 16px 18px;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.group-bar {
+  width: 3.5px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--el-color-primary);
+}
+
+.group-head b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--um-text-strong);
+}
+
+.group-count {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+  background: #eef2f6;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.mon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 14px;
+}
+
+.mon-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 15px 16px 14px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid var(--um-border);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.mon-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: var(--um-unknown);
+  opacity: 0.85;
+}
+
+.mon-card.state-up::before {
+  background: var(--um-up);
+}
+.mon-card.state-breach::before {
+  background: var(--um-breach);
+}
+.mon-card.state-down {
+  border-color: rgba(239, 68, 68, 0.38);
+  background: linear-gradient(180deg, rgba(254, 242, 242, 0.45) 0%, #ffffff 42%);
+}
+.mon-card.state-down::before {
+  background: var(--um-down);
+  opacity: 1;
+}
+
+.mon-card:hover {
+  transform: translateY(-2px);
+  border-color: #cbd5e1;
+  box-shadow: var(--um-shadow-md);
+}
+
+.mon-card.state-down:hover {
+  border-color: rgba(239, 68, 68, 0.6);
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.card-head b {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--um-text-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-state-tag {
+  margin-left: auto;
+  flex: none;
+  font-weight: 600;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--um-unknown);
+  flex: none;
+}
+.dot.up {
+  background: var(--um-up);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+/* 黄色预警:低于阈值但还没判 DOWN */
+.dot.breach {
+  background: var(--um-breach);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}
+.dot.down {
+  background: var(--um-down);
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.22);
+}
+.dot.unknown {
+  background: var(--um-unknown);
+}
+.dot.paused {
+  background: #cbd5e1;
+}
+
+.card-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 12px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--um-text-muted);
+}
+
+.proto-badge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+  color: #475569;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.sub-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--um-text-muted);
+}
+
+.sub-period {
+  flex: none;
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--um-text-faint);
+}
+
 /* 三个可用率窗口一行、成功率/延时第二行:固定三列网格让每张卡片高度一致。 */
 .card-metrics {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px 8px; margin-bottom: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #f8fafc;
+  border: 1px solid var(--um-border-subtle);
 }
-.card-metrics > div { min-width: 0; }
-.card-metrics .val { font-size: 19px; font-weight: 600; color: #303133; }
-.card-metrics .unit { font-size: 12px; color: #909399; }
-.card-metrics .lbl { font-size: 12px; color: #909399; }
-.card-agents { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.card-metrics > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.val-line {
+  display: flex;
+  align-items: baseline;
+  gap: 2px;
+  min-width: 0;
+}
+
+.card-metrics .val {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--um-text-strong);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card-metrics .unit {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+}
+
+.card-metrics .lbl {
+  font-size: 11px;
+  color: var(--um-text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-agents {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
 .adot {
-  font-size: 12px; color: #67c23a; border: 1px solid #e4e7ed;
-  border-radius: 3px; padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--um-up-text);
+  background: var(--um-up-bg);
+  border: 1px solid var(--um-up-border);
+  border-radius: 999px;
+  padding: 1px 8px;
+  line-height: 18px;
 }
-.adot.bad { color: #f56c6c; }
+
+.adot::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--um-up);
+  flex: none;
+}
+
+.adot.bad {
+  color: var(--um-down-text);
+  background: var(--um-down-bg);
+  border-color: var(--um-down-border);
+}
+
+.adot.bad::before {
+  background: var(--um-down);
+}
 </style>

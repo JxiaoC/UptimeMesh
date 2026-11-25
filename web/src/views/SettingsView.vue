@@ -6,6 +6,7 @@ import { ElMessage } from 'element-plus'
 import { Link } from '@element-plus/icons-vue'
 import { http, TOKEN_KEY } from '../api/http'
 import { alertBox, confirmBox } from '../utils/confirm'
+import UmIcon from '../components/UmIcon.vue'
 
 interface Settings {
   resultRetentionDays: number
@@ -36,6 +37,8 @@ const eventLabels = computed<Record<string, string>>(() => ({
   TEST: t('settings.events.TEST'),
   AGENT_DOWN: t('settings.events.AGENT_DOWN'),
   AGENT_UP: t('settings.events.AGENT_UP'),
+  CERT_EXPIRING: t('settings.events.CERT_EXPIRING'),
+  CERT_RENEWED: t('settings.events.CERT_RENEWED'),
 }))
 
 interface DBStats {
@@ -117,6 +120,15 @@ const sampleVars = computed<Record<string, string>>(() => ({
   // 持续时长只有恢复(UP)事件有值:预览给个示例,让 {{duration}} 的效果看得见。
   duration: t('settings.templates.samples.duration'),
   timestamp: '2026-09-12 10:00:00',
+  // 节点事件(AGENT_DOWN/AGENT_UP)与证书事件(CERT_EXPIRING/CERT_RENEWED)的示例值:
+  // 都放进同一份 vars,预览任意事件时都不会残留花括号。
+  agentId: '6aa3eaea721b7851dac0d93e',
+  agentName: t('settings.templates.samples.agentName'),
+  agentPlatform: 'linux/amd64',
+  agentIP: '203.0.113.7',
+  certDays: t('settings.templates.samples.certDays'),
+  certNotAfter: t('settings.templates.samples.certNotAfter'),
+  certThreshold: t('settings.templates.samples.certThreshold'),
 }))
 
 // 与后端 notifytmpl.Render 同语义:替换已知占位符,未知的原样保留。
@@ -862,30 +874,43 @@ async function resetTemplate() {
 </script>
 
 <template>
-  <div v-if="settings">
-    <h3>{{ t('settings.title') }}</h3>
+  <div v-if="settings" class="um-page settings-page">
+    <div class="um-page-head">
+      <div class="um-page-title-wrap">
+        <span class="um-page-icon"><UmIcon name="settings" :size="18" /></span>
+        <h2 class="um-page-title">{{ t('settings.title') }}</h2>
+      </div>
+    </div>
+
+    <div class="um-surface settings-surface">
     <el-tabs v-model="activeTab" class="settings-tabs">
-      <el-tab-pane :label="t('settings.tabs.general')" name="general">
-        <el-form label-width="180px" style="max-width: 560px">
+      <el-tab-pane name="general">
+        <template #label>
+          <span class="tab-lbl"><UmIcon name="settings" :size="15" /><span>{{ t('settings.tabs.general') }}</span></span>
+        </template>
+        <div class="tab-body">
+        <el-form label-width="auto" class="settings-form">
           <el-form-item :label="t('settings.retention.label')">
-            <div style="width:100%">
-              <el-input-number v-model="settings.resultRetentionDays" :min="1" :max="365" />
-              <el-button style="margin-left:12px" type="primary" plain
-                :loading="savingDays" @click="saveDays">{{ t('common.save') }}</el-button>
+            <div class="field-col">
+              <div class="inline-ctl">
+                <el-input-number v-model="settings.resultRetentionDays" :min="1" :max="365" />
+                <el-button type="primary" plain :loading="savingDays" @click="saveDays">{{ t('common.save') }}</el-button>
+              </div>
               <p class="field-help">
                 {{ t('settings.retention.help', { days: settings.hourlyStatsRetentionDays }) }}
               </p>
             </div>
           </el-form-item>
           <el-form-item :label="t('settings.stripRounds.label')">
-            <div style="width:100%">
-              <el-input-number
-                v-model="settings.statusStripRounds"
-                :min="settings.statusStripMin"
-                :max="settings.statusStripMax"
-              />
-              <el-button style="margin-left:12px" type="primary" plain
-                :loading="savingStrip" @click="saveStatusStrip">{{ t('common.save') }}</el-button>
+            <div class="field-col">
+              <div class="inline-ctl">
+                <el-input-number
+                  v-model="settings.statusStripRounds"
+                  :min="settings.statusStripMin"
+                  :max="settings.statusStripMax"
+                />
+                <el-button type="primary" plain :loading="savingStrip" @click="saveStatusStrip">{{ t('common.save') }}</el-button>
+              </div>
               <p class="field-help">
                 {{ t('settings.stripRounds.help', {
                   min: settings.statusStripMin,
@@ -896,36 +921,40 @@ async function resetTemplate() {
             </div>
           </el-form-item>
           <el-form-item :label="t('settings.agentOfflineNotify.label')">
-            <div style="width:100%">
-              <el-input-number
-                v-model="settings.agentOfflineNotifySeconds"
-                :min="0"
-                :max="settings.agentOfflineNotifyMax"
-                :step="30"
-              />
-              <el-button style="margin-left:12px" type="primary" plain
-                :loading="savingAgentNotify" @click="saveAgentOfflineNotify">{{ t('common.save') }}</el-button>
+            <div class="field-col">
+              <div class="inline-ctl">
+                <el-input-number
+                  v-model="settings.agentOfflineNotifySeconds"
+                  :min="0"
+                  :max="settings.agentOfflineNotifyMax"
+                  :step="30"
+                />
+                <el-button type="primary" plain :loading="savingAgentNotify" @click="saveAgentOfflineNotify">{{ t('common.save') }}</el-button>
+              </div>
               <p class="field-help">
                 {{ t('settings.agentOfflineNotify.help', { max: settings.agentOfflineNotifyMax }) }}
               </p>
             </div>
           </el-form-item>
           <el-form-item :label="t('settings.grace.label')">
-            <span>{{ t('settings.grace.value', { seconds: settings.roundGraceSeconds }) }}</span>
+            <span class="readonly-pill um-tabular">{{ t('settings.grace.value', { seconds: settings.roundGraceSeconds }) }}</span>
           </el-form-item>
           <el-form-item :label="t('settings.key.label')">
-            <div style="width:100%">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <div class="field-col">
+              <div class="inline-ctl">
                 <el-input
                   v-if="settings.enrollmentKey"
                   :model-value="settings.enrollmentKey"
                   readonly
-                  style="max-width:360px;font-family:monospace"
+                  class="key-input um-mono"
                 />
-                <span v-else style="color:#909399">
+                <span v-else class="hash-only-text">
                   {{ t('settings.key.hashOnly') }}
                 </span>
-                <el-button v-if="settings.enrollmentKey" @click="copyKey">{{ t('common.copy') }}</el-button>
+                <el-button v-if="settings.enrollmentKey" @click="copyKey">
+                  <UmIcon name="copy" :size="13" />
+                  <span>{{ t('common.copy') }}</span>
+                </el-button>
                 <el-button type="danger" plain :loading="rotating" @click="rotateKey">
                   {{ t('settings.key.rotate') }}
                 </el-button>
@@ -936,13 +965,18 @@ async function resetTemplate() {
             </div>
           </el-form-item>
         </el-form>
-        <p style="color:#909399;font-size:12px;max-width:560px;margin-top:8px;line-height:1.6">
+        <p class="muted-help">
           {{ t('settings.misc.help') }}
         </p>
+        </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="t('settings.tabs.security')" name="security">
-        <el-form label-width="180px" style="max-width: 560px">
+      <el-tab-pane name="security">
+        <template #label>
+          <span class="tab-lbl"><UmIcon name="shield" :size="15" /><span>{{ t('settings.tabs.security') }}</span></span>
+        </template>
+        <div class="tab-body">
+        <el-form label-width="auto" class="settings-form">
           <el-form-item :label="t('settings.security.username')" required>
             <el-input v-model="account.username" :placeholder="t('settings.security.usernamePlaceholder')" />
             <p class="field-help">{{ t('settings.security.usernameHelp') }}</p>
@@ -983,25 +1017,32 @@ async function resetTemplate() {
           </el-form-item>
         </el-form>
         <p class="muted-help">{{ t('settings.security.note') }}</p>
+        </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="t('settings.tabs.templates')" name="templates">
-        <p style="color:#606266;font-size:13px;max-width:760px;margin:0 0 10px">
-          {{ t('settings.templates.intro') }}
-          <el-tag
-            v-for="(token, i) in placeholderTokens" :key="token" size="small" class="ph-tag"
-            @click="insertPlaceholder(placeholders[i])"
-          >{{ token }}</el-tag>
-          <span style="color:#909399;font-size:12px">{{ t('settings.templates.clickToInsert') }}</span>
-        </p>
-        <div v-if="events.length" style="max-width:760px">
-          <el-radio-group v-model="activeEvent" size="small" style="margin-bottom:12px">
+      <el-tab-pane name="templates">
+        <template #label>
+          <span class="tab-lbl"><UmIcon name="template" :size="15" /><span>{{ t('settings.tabs.templates') }}</span></span>
+        </template>
+        <div class="tab-body">
+        <div class="tpl-vars-box">
+          <span class="tpl-intro-text">{{ t('settings.templates.intro') }}</span>
+          <div class="ph-tags">
+            <el-tag
+              v-for="(token, i) in placeholderTokens" :key="token" size="small" disable-transitions class="ph-tag"
+              @click="insertPlaceholder(placeholders[i])"
+            >{{ token }}</el-tag>
+          </div>
+          <span class="tpl-click-hint">{{ t('settings.templates.clickToInsert') }}</span>
+        </div>
+        <div v-if="events.length" class="tpl-editor-wrap">
+          <el-radio-group v-model="activeEvent" size="small" style="margin-bottom:14px">
             <el-radio-button v-for="ev in events" :key="ev" :value="ev">
               {{ eventLabels[ev] || ev }}
             </el-radio-button>
           </el-radio-group>
           <div v-if="templates[activeEvent]">
-            <el-form label-width="70px">
+            <el-form label-width="auto">
               <el-form-item :label="t('settings.templates.titleLabel')">
                 <el-input
                   v-model="templates[activeEvent].title"
@@ -1026,19 +1067,24 @@ async function resetTemplate() {
               <pre class="preview-body">{{ renderTpl(templates[activeEvent].content, activeEvent) }}</pre>
             </div>
           </div>
-          <div style="margin-top:4px">
+          <div class="tpl-actions">
             <el-button type="primary" :loading="savingTemplates" @click="saveTemplates">{{ t('settings.templates.save') }}</el-button>
             <el-button plain :disabled="savingTemplates" @click="resetTemplate">{{ t('settings.templates.reset') }}</el-button>
             <span class="tip-inline">{{ t('settings.templates.resetTip') }}</span>
           </div>
         </div>
+        </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="t('settings.tabs.database')" name="database">
+      <el-tab-pane name="database">
+        <template #label>
+          <span class="tab-lbl"><UmIcon name="database" :size="15" /><span>{{ t('settings.tabs.database') }}</span></span>
+        </template>
+        <div class="tab-body">
         <!-- 按需加载:进页面不请求,点「查看占用」才拉;未加载前显示引导占位 -->
-        <div v-if="!dbStats" v-loading="loadingDb || computingDb"
-             style="padding:24px 0;color:#909399;font-size:13px;max-width:760px">
-          <p style="margin:0 0 12px">
+        <div v-if="!dbStats" v-loading="loadingDb || computingDb" class="db-empty-card">
+          <UmIcon name="database" :size="24" class="db-empty-ico" />
+          <p class="db-empty-text">
             {{ computingDb ? t('settings.db.computing') : t('settings.db.notLoaded') }}
           </p>
           <el-button v-if="!computingDb" type="primary" size="small" :loading="loadingDb"
@@ -1046,49 +1092,55 @@ async function resetTemplate() {
             {{ t('settings.db.view') }}
           </el-button>
         </div>
-        <template v-else>
-        <!-- 汇总句里有加粗的库文件大小,故走 i18n-t 的具名插槽 -->
-        <i18n-t
-          keypath="settings.db.summary"
-          tag="p"
-          scope="global"
-          style="color:#606266;font-size:13px;margin:0 0 10px"
-        >
-          <template #tables>{{ dbStats.collections }}</template>
-          <template #rows>{{ dbStats.objects.toLocaleString() }}</template>
-          <template #size><b>{{ fmtBytes(dbStats.totalSize) }}</b></template>
-        </i18n-t>
-        <p v-if="dbStats.freeSize > 0" style="color:#909399;font-size:12px;margin:6px 0 0;line-height:1.6;max-width:760px">
-          {{ t('settings.db.freeHint', { size: fmtBytes(dbStats.freeSize) }) }}
-        </p>
-        <!-- 每日增长预估:按当前启用监控与检测频率由后端折算,随占用一起刷新 -->
-        <p
-          v-if="dbStats.dailyGrowth && dbStats.dailyGrowth.enabledMonitors > 0"
-          style="color:#909399;font-size:12px;margin:6px 0 0;line-height:1.6;max-width:760px"
-        >
-          <i18n-t keypath="settings.db.dailyGrowth" tag="span" scope="global">
-            <template #monitors>{{ dbStats.dailyGrowth.enabledMonitors }}</template>
-            <template #rounds>{{ dbStats.dailyGrowth.rounds.toLocaleString() }}</template>
-            <template #results>{{ dbStats.dailyGrowth.results.toLocaleString() }}</template>
-            <template #size><b>{{ fmtBytes(dbStats.dailyGrowth.bytes) }}</b></template>
+        <div v-else class="db-loaded-box">
+          <!-- 汇总句里有加粗的库文件大小,故走 i18n-t 的具名插槽 -->
+          <i18n-t
+            keypath="settings.db.summary"
+            tag="p"
+            scope="global"
+            class="db-summary-line um-tabular"
+          >
+            <template #tables><b>{{ dbStats.collections }}</b></template>
+            <template #rows><b>{{ dbStats.objects.toLocaleString() }}</b></template>
+            <template #size><b class="db-size-highlight">{{ fmtBytes(dbStats.totalSize) }}</b></template>
           </i18n-t>
-        </p>
-        <div style="margin-top:10px">
-          <!-- 首次之后即「刷新」:POST 触发后台重算后轮询,按钮转圈直到 computing=false -->
-          <el-button size="small" :loading="loadingDb || computingDb" @click="refreshDBStats">
-            {{ t('settings.db.refresh') }}
-          </el-button>
-          <el-button type="warning" plain size="small" :loading="compacting" @click="compactDB">
-            {{ t('settings.db.compact') }}
-          </el-button>
+          <p v-if="dbStats.freeSize > 0" class="db-sub-hint um-tabular">
+            {{ t('settings.db.freeHint', { size: fmtBytes(dbStats.freeSize) }) }}
+          </p>
+          <!-- 每日增长预估:按当前启用监控与检测频率由后端折算,随占用一起刷新 -->
+          <p
+            v-if="dbStats.dailyGrowth && dbStats.dailyGrowth.enabledMonitors > 0"
+            class="db-sub-hint um-tabular"
+          >
+            <i18n-t keypath="settings.db.dailyGrowth" tag="span" scope="global">
+              <template #monitors>{{ dbStats.dailyGrowth.enabledMonitors }}</template>
+              <template #rounds>{{ dbStats.dailyGrowth.rounds.toLocaleString() }}</template>
+              <template #results>{{ dbStats.dailyGrowth.results.toLocaleString() }}</template>
+              <template #size><b>{{ fmtBytes(dbStats.dailyGrowth.bytes) }}</b></template>
+            </i18n-t>
+          </p>
+          <div class="db-actions">
+            <!-- 首次之后即「刷新」:POST 触发后台重算后轮询,按钮转圈直到 computing=false -->
+            <el-button size="small" :loading="loadingDb || computingDb" @click="refreshDBStats">
+              <UmIcon name="refresh" :size="13" />
+              <span>{{ t('settings.db.refresh') }}</span>
+            </el-button>
+            <el-button type="warning" plain size="small" :loading="compacting" @click="compactDB">
+              {{ t('settings.db.compact') }}
+            </el-button>
+          </div>
+          <p class="db-sub-hint">
+            {{ t('settings.db.compactTip') }}
+          </p>
         </div>
-        <p style="color:#909399;font-size:12px;margin:6px 0 0;line-height:1.6;max-width:760px">
-          {{ t('settings.db.compactTip') }}
-        </p>
-        </template>
+        </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="t('settings.tabs.import')" name="import">
+      <el-tab-pane name="import">
+        <template #label>
+          <span class="tab-lbl"><UmIcon name="import" :size="15" /><span>{{ t('settings.tabs.import') }}</span></span>
+        </template>
+        <div class="tab-body">
         <p class="import-intro">
           {{ t('settings.import.intro') }}
         </p>
@@ -1114,7 +1166,7 @@ async function resetTemplate() {
             </i18n-t>
           </li>
         </ul>
-        <el-form label-width="160px" style="max-width: 720px">
+        <el-form label-width="auto" class="import-form">
           <el-form-item :label="t('settings.import.baseUrl')" required>
             <el-input v-model="kuma.baseUrl" placeholder="http://192.168.1.10:3001" />
           </el-form-item>
@@ -1323,26 +1375,34 @@ async function resetTemplate() {
             <el-table-column prop="message" :label="t('settings.import.columnReason')" min-width="240" show-overflow-tooltip />
           </el-table>
         </template>
+        </div>
       </el-tab-pane>
 
-      <el-tab-pane :label="t('settings.tabs.config')" name="config">
+      <el-tab-pane name="config">
+        <template #label>
+          <span class="tab-lbl"><UmIcon name="config" :size="15" /><span>{{ t('settings.tabs.config') }}</span></span>
+        </template>
+        <div class="tab-body">
         <p class="import-intro">{{ t('settings.exportImport.intro') }}</p>
-        <ul class="import-intro" style="margin-top:-6px">
+        <ul class="import-intro import-list">
           <li>{{ t('settings.exportImport.itemScope') }}</li>
           <li>{{ t('settings.exportImport.itemAssign') }}</li>
           <li>{{ t('settings.exportImport.itemVersion') }}</li>
         </ul>
 
-        <h4 class="cfg-hd">{{ t('settings.exportImport.exportTitle') }}</h4>
-        <div class="cfg-actions">
-          <el-button type="primary" plain :loading="exportingConfig" @click="exportConfig">
-            {{ t('settings.exportImport.exportButton') }}
-          </el-button>
-          <span class="tip-inline">{{ t('settings.exportImport.exportHint') }}</span>
+        <div class="cfg-card">
+          <h4 class="cfg-hd">{{ t('settings.exportImport.exportTitle') }}</h4>
+          <div class="cfg-actions">
+            <el-button type="primary" plain :loading="exportingConfig" @click="exportConfig">
+              {{ t('settings.exportImport.exportButton') }}
+            </el-button>
+            <span class="tip-inline">{{ t('settings.exportImport.exportHint') }}</span>
+          </div>
         </div>
 
+        <div class="cfg-card">
         <h4 class="cfg-hd">{{ t('settings.exportImport.importTitle') }}</h4>
-        <el-form label-width="160px" style="max-width: 720px">
+        <el-form label-width="auto" class="import-form">
           <el-form-item :label="t('settings.exportImport.pickFile')" required>
             <div style="width:100%">
               <!-- 隐藏的原生 file input:Element 的上传组件会把文件 POST 到服务端,
@@ -1549,104 +1609,370 @@ async function resetTemplate() {
             <el-table-column prop="message" :label="t('settings.import.columnReason')" min-width="240" show-overflow-tooltip />
           </el-table>
         </template>
+        </div>
+        </div>
       </el-tab-pane>
-      <el-tab-pane :label="t('settings.tabs.about')" name="about">
-        <div class="about-card">
-          <div class="about-brand">
-            <img src="/uptimemesh-mark.svg" alt="UptimeMesh" />
-            <div>
-              <div class="about-name">UptimeMesh</div>
-              <div class="about-tagline">{{ t('settings.about.tagline') }}</div>
+      <el-tab-pane name="about">
+        <template #label>
+          <span class="tab-lbl"><UmIcon name="info" :size="15" /><span>{{ t('settings.tabs.about') }}</span></span>
+        </template>
+        <div class="tab-body">
+          <div class="about-card">
+            <div class="about-brand">
+              <div class="about-logo-box">
+                <img src="/uptimemesh-mark.svg" alt="UptimeMesh" />
+              </div>
+              <div>
+                <div class="about-name">UptimeMesh</div>
+                <div class="about-tagline">{{ t('settings.about.tagline') }}</div>
+              </div>
+            </div>
+            <p class="about-desc">{{ t('settings.about.desc') }}</p>
+            <div class="about-links">
+              <el-link :href="GITHUB_URL" target="_blank" type="primary">
+                <el-icon style="margin-right:4px"><Link /></el-icon>
+                {{ t('settings.about.github') }}
+              </el-link>
+              <span class="about-url um-mono">{{ GITHUB_URL }}</span>
             </div>
           </div>
-          <p class="about-desc">{{ t('settings.about.desc') }}</p>
-          <div class="about-links">
-            <el-link :href="GITHUB_URL" target="_blank" type="primary">
-              <el-icon style="margin-right:4px"><Link /></el-icon>
-              {{ t('settings.about.github') }}
-            </el-link>
-            <span class="about-url">{{ GITHUB_URL }}</span>
-          </div>
+          <p class="muted-help">{{ t('settings.about.licenseNote') }}</p>
         </div>
-        <p class="muted-help">{{ t('settings.about.licenseNote') }}</p>
       </el-tab-pane>
     </el-tabs>
+    </div>
   </div>
 </template>
 
 <style scoped>
-.settings-tabs { max-width: 880px; }
-/* 安全标签页里的说明文字:与其它标签页的 tip 同款灰字。 */
-.field-help { color: #909399; font-size: 12px; margin: 6px 0 0; line-height: 1.6; }
-.muted-help { color: #909399; font-size: 12px; max-width: 560px; margin-top: 8px; line-height: 1.7; }
+.settings-surface {
+  padding: 6px 24px 26px;
+}
+.settings-tabs {
+  width: 100%;
+}
+.settings-tabs :deep(.el-tabs__header) {
+  margin-bottom: 20px;
+}
+.settings-tabs :deep(.el-tabs__item) {
+  height: 44px;
+  font-weight: 500;
+  color: var(--um-text-muted);
+}
+.settings-tabs :deep(.el-tabs__item.is-active) {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+.tab-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab-body {
+  max-width: 920px;
+}
+.settings-form {
+  max-width: 640px;
+}
+.import-form {
+  max-width: 760px;
+}
+.field-col {
+  width: 100%;
+}
+.inline-ctl {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.key-input {
+  max-width: 360px;
+}
+.hash-only-text {
+  color: var(--um-text-muted);
+  font-size: 13px;
+}
+.readonly-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--um-bg-muted);
+  border: 1px solid var(--um-border);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--um-text-body);
+}
+
+/* 安全标签页与常规标签页里的说明文字 */
+.field-help {
+  color: var(--um-text-muted);
+  font-size: 12px;
+  margin: 6px 0 0;
+  line-height: 1.6;
+}
+.muted-help {
+  color: var(--um-text-muted);
+  font-size: 12px;
+  max-width: 620px;
+  margin: 10px 0 0;
+  line-height: 1.7;
+}
+
+/* 通知模板标签页 */
+.tpl-vars-box {
+  background: var(--um-bg-subtle);
+  border: 1px solid var(--um-border-subtle);
+  border-radius: var(--um-radius-md);
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  max-width: 780px;
+}
+.tpl-intro-text {
+  display: block;
+  color: var(--um-text-body);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.ph-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .ph-tag {
-  margin: 0 4px 4px 0;
   cursor: pointer;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--um-font-mono);
+  font-size: 12px;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.ph-tag:hover {
+  border-color: var(--el-color-primary);
+  color: var(--el-color-primary);
+  background: #eff6ff;
+}
+.tpl-click-hint {
+  display: block;
+  margin-top: 6px;
+  color: var(--um-text-muted);
+  font-size: 12px;
+}
+.tpl-editor-wrap {
+  max-width: 780px;
+}
+.tpl-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
 }
 .preview {
-  background: #f7f8fa;
-  border: 1px solid #ebeef5;
-  border-radius: 4px;
-  padding: 10px 12px;
-  margin: 0 0 12px;
+  background: var(--um-bg-subtle);
+  border: 1px solid var(--um-border);
+  border-left: 3px solid var(--el-color-primary);
+  border-radius: var(--um-radius-md);
+  padding: 12px 16px;
+  margin: 0 0 14px;
 }
-.preview-hd { color: #909399; font-size: 12px; margin-bottom: 6px; }
-.preview-title { font-weight: 600; margin-bottom: 6px; }
+.preview-hd {
+  color: var(--um-text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 6px;
+}
+.preview-title {
+  font-weight: 700;
+  color: var(--um-text-strong);
+  margin-bottom: 6px;
+  font-size: 14px;
+}
 .preview-body {
   margin: 0;
   font-family: inherit;
   font-size: 13px;
-  color: #606266;
+  line-height: 1.65;
+  color: var(--um-text-body);
   white-space: pre-wrap;
   word-break: break-all;
 }
-.tip-inline { color: #909399; font-size: 12px; margin-left: 10px; }
+
+/* 数据库标签页 */
+.db-empty-card,
+.db-loaded-box {
+  background: var(--um-bg-subtle);
+  border: 1px solid var(--um-border);
+  border-radius: var(--um-radius-md);
+  padding: 20px 22px;
+  max-width: 780px;
+}
+.db-empty-ico {
+  color: var(--el-color-primary);
+  margin-bottom: 8px;
+}
+.db-empty-text {
+  margin: 0 0 14px;
+  color: var(--um-text-body);
+  font-size: 13.5px;
+}
+.db-summary-line {
+  color: var(--um-text-body);
+  font-size: 14px;
+  margin: 0 0 8px;
+}
+.db-size-highlight {
+  color: var(--el-color-primary);
+  font-size: 16px;
+}
+.db-sub-hint {
+  color: var(--um-text-muted);
+  font-size: 12.5px;
+  margin: 6px 0 0;
+  line-height: 1.65;
+}
+.db-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 6px;
+}
+
+.tip-inline {
+  color: var(--um-text-muted);
+  font-size: 12px;
+  margin-left: 10px;
+}
 .import-intro {
-  color: #606266;
+  color: var(--um-text-body);
   font-size: 13px;
-  max-width: 760px;
+  max-width: 780px;
   margin: 0 0 12px;
-  line-height: 1.7;
+  line-height: 1.75;
+}
+.import-list {
+  margin-top: -4px;
+  padding-left: 20px;
 }
 .import-intro code {
-  background: #f5f7fa;
-  border-radius: 3px;
-  padding: 1px 4px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.import-actions { display: flex; align-items: center; margin-bottom: 12px; }
-.import-summary { max-width: 900px; margin-bottom: 10px; }
-.sep { margin: 0 6px; color: #606266; }
-/* 配置导入导出:区块标题与操作行,与上面的导入标签页同款留白。 */
-.cfg-hd { margin: 18px 0 8px; }
-.cfg-actions { display: flex; align-items: center; margin-bottom: 12px; }
-.cfg-settings {
-  background: #f7f8fa;
-  border: 1px solid #ebeef5;
+  background: var(--um-bg-muted);
+  border: 1px solid var(--um-border);
   border-radius: 4px;
-  padding: 8px 12px;
-  margin: 0 0 10px;
+  padding: 1px 5px;
+  font-family: var(--um-font-mono);
+  font-size: 12px;
+}
+.import-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.import-summary {
+  max-width: 900px;
+  margin-bottom: 12px;
+}
+.sep {
+  margin: 0 8px;
+  color: var(--um-text-muted);
+  font-weight: 500;
+}
+
+/* 配置导入导出区块卡片 */
+.cfg-card {
+  background: var(--um-bg-subtle);
+  border: 1px solid var(--um-border-subtle);
+  border-radius: var(--um-radius-md);
+  padding: 16px 20px;
+  margin-top: 14px;
+}
+.cfg-hd {
+  margin: 0 0 12px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--um-text-strong);
+}
+.cfg-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.cfg-settings {
+  background: #ffffff;
+  border: 1px solid var(--um-border);
+  border-radius: var(--um-radius-sm);
+  padding: 10px 14px;
+  margin: 0 0 12px;
   max-width: 900px;
 }
-.cfg-setting-row { color: #606266; font-size: 13px; line-height: 1.9; }
+.cfg-setting-row {
+  color: var(--um-text-body);
+  font-size: 13px;
+  line-height: 1.85;
+}
+
 /* 关于页:品牌卡片(LOGO + 名称 + 简介)与 GitHub 外链行。 */
 .about-card {
-  background: #f7f8fa;
-  border: 1px solid #ebeef5;
-  border-radius: 6px;
-  padding: 18px 20px;
-  max-width: 560px;
+  background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+  border: 1px solid var(--um-border);
+  border-radius: var(--um-radius-lg);
+  box-shadow: var(--um-shadow-xs);
+  padding: 22px 24px;
+  max-width: 580px;
 }
-.about-brand { display: flex; align-items: center; gap: 14px; }
-.about-brand img { width: 44px; height: 44px; display: block; }
-.about-name { font-size: 18px; font-weight: 600; color: #303133; line-height: 1.3; }
-.about-tagline { color: #909399; font-size: 13px; margin-top: 2px; }
-.about-desc { color: #606266; font-size: 13px; line-height: 1.7; margin: 12px 0 0; }
-.about-links { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.about-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.about-logo-box {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: #0f172a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.14);
+}
+.about-logo-box img {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.about-name {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--um-text-strong);
+  line-height: 1.25;
+}
+.about-tagline {
+  color: var(--um-text-muted);
+  font-size: 13px;
+  margin-top: 3px;
+}
+.about-desc {
+  color: var(--um-text-body);
+  font-size: 13.5px;
+  line-height: 1.75;
+  margin: 14px 0 0;
+}
+.about-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--um-border-subtle);
+}
 .about-url {
-  color: #909399;
+  color: var(--um-text-muted);
   font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 </style>
