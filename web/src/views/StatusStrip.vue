@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { formatSpeed } from '../utils/speed'
 
@@ -16,7 +16,22 @@ interface RoundCell {
   speedKbps?: number
 }
 
-const props = defineProps<{ rounds: RoundCell[]; speedUnit?: string }>()
+const EMPTY_ROUNDS: RoundCell[] = []
+
+// 支持两种传法:
+//   1) 直接传 rounds(单测或独立使用);
+//   2) 传 live + monitorId(监控列表页 el-table 插槽内使用,避免在 TableBody 渲染函数里
+//      读取 live[row.id] 导致色块分块到达或状态初始化时连带整张表重渲染)。
+const props = defineProps<{
+  rounds?: RoundCell[]
+  live?: Record<string, { rounds: RoundCell[] } | undefined>
+  monitorId?: string
+  speedUnit?: string
+}>()
+
+const cellList = computed<RoundCell[]>(() =>
+  props.rounds ?? (props.monitorId ? props.live?.[props.monitorId]?.rounds : undefined) ?? EMPTY_ROUNDS,
+)
 
 const { t } = useI18n()
 
@@ -52,19 +67,20 @@ function onLeave() {
   activeIndex.value = null
 }
 const activeCell = () =>
-  activeIndex.value === null ? null : props.rounds[activeIndex.value] ?? null
+  activeIndex.value === null ? null : cellList.value[activeIndex.value] ?? null
 </script>
 
 <template>
-  <div v-if="rounds.length" class="strip" @mouseleave="onLeave">
+  <div v-if="cellList.length" class="strip" @mouseleave="onLeave">
     <span
-      v-for="(r, i) in rounds"
+      v-for="(r, i) in cellList"
       :key="i"
       class="bar"
       :class="[r.status, { active: activeIndex === i }]"
       @mouseenter="onEnter($event.currentTarget, i)"
     />
     <el-tooltip
+      v-if="activeIndex !== null"
       :visible="activeIndex !== null"
       :virtual-ref="hovered"
       virtual-triggering
@@ -95,7 +111,6 @@ const activeCell = () =>
   height: 20px;
   border-radius: 2.5px;
   flex: none;
-  transition: transform 0.1s ease, box-shadow 0.1s ease, filter 0.1s ease;
 }
 .bar.up {
   background: var(--um-up);

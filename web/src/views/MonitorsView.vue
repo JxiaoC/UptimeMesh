@@ -7,6 +7,7 @@ import { http } from '../api/http'
 import { connected, connectionId, onRealtime, sendRealtime } from '../api/realtime'
 import { confirmBox } from '../utils/confirm'
 import { openMonitorDetail } from '../utils/monitorDetailDialog'
+import { removeAlertMonitors, syncAlertMonitors, upsertAlertMonitors } from '../utils/alertSummary'
 import MonitorFormDialog from './MonitorFormDialog.vue'
 import MonitorStateTag from './MonitorStateTag.vue'
 import StatusStrip from './StatusStrip.vue'
@@ -334,6 +335,7 @@ async function loadMonitors(silent = false) {
     const rows = (await http.get('/monitors')) as unknown as MonitorRow[]
     monitors.value = rows.map((r) => configOf(r))
     syncLive(rows)
+    syncAlertMonitors(rows)
     loadedOnce = true
   } finally {
     monitorsLoading = false
@@ -555,6 +557,7 @@ function upsertMonitors(rows: MonitorRow[]) {
   }
   // 已有行保持原相对顺序,新增行先追加在末尾,排序后落到各自分档位置。
   monitors.value = [...next.values()].sort(byRank)
+  upsertAlertMonitors(rows)
 }
 
 // CertFlipPush 是 cert_flipped 推送的载荷(与 webhub.CertFlippedData 同构)。
@@ -593,6 +596,7 @@ function removeMonitor(monitorId: string) {
   monitors.value = monitors.value.filter((m) => m.id !== monitorId)
   selectedIds.value = selectedIds.value.filter((id) => id !== monitorId)
   delete live[monitorId]
+  removeAlertMonitors([monitorId])
   // reserve-selection 会把"已从数据里消失的行"留在表格内部的选择里(幽灵选中项):
   // 用删除前的行对象显式摘掉它,否则计数里会一直挂着一个不存在的监控。
   if (row) tableRef.value?.toggleRowSelection(row, false)
@@ -1135,10 +1139,12 @@ async function bulkRemove() {
           </span>
         </template>
         <template #default="{ row }">
-          <!-- 状态条只吃 live 里的数组本身:数组内容就地变化只重渲染这一个 StatusStrip。
-               下载速度监控额外传单位:悬停提示显示的是速度而不是成功率。 -->
+          <!-- 状态条只传 live 表与监控 id(与 MonitorStateTag 同款叶子隔离):
+               不在 TableBody 插槽里直接读 live[row.id]?.rounds,避免色块分块到达或
+               初始化时连带重渲染整张表;只有当前行色块变化才重渲染这一个 StatusStrip。 -->
           <StatusStrip
-            :rounds="live[row.id]?.rounds || []"
+            :live="live"
+            :monitor-id="row.id"
             :speed-unit="row.type === 'download' ? (row.speedUnit || 'KB/s') : ''"
           />
         </template>

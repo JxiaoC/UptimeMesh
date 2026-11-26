@@ -6,6 +6,7 @@ import { useAgentsStore } from '../stores/agents'
 import { connected, onRealtime } from '../api/realtime'
 import { formatSpeed, fromKbps, toKbps } from '../utils/speed'
 import { formatDuration } from '../utils/duration'
+import { syncAlertMonitors } from '../utils/alertSummary'
 import { openMonitorDetail } from '../utils/monitorDetailDialog'
 import UmIcon from '../components/UmIcon.vue'
 
@@ -87,8 +88,23 @@ interface MonitorRowPush {
   displayState?: string
 }
 
-const { t } = useI18n()
+const { t, locale: i18nLocale } = useI18n()
 const agentsStore = useAgentsStore()
+
+// 单实例虚拟触发 tooltip:200+ 监控 × 多节点会产生上千个徽章,逐个挂 el-tooltip
+// 会实例化上千份 Popper/Teleport 组件导致切页与滚动掉帧;这里只挂唯一一份实例。
+const tipTarget = ref<HTMLElement | null>(null)
+const tipContent = ref('')
+function showTip(el: EventTarget | null, text: string) {
+  tipTarget.value = el as HTMLElement
+  tipContent.value = text
+}
+function showAgentTip(el: EventTarget | null, a: AgentTile) {
+  showTip(el, a.ok ? `${a.latencyMs}ms` : (a.error || t('common.failed')))
+}
+function hideTip() {
+  tipTarget.value = null
+}
 // rows 保留**全部**行(含暂停):卡片只渲染 enabled 的,「已暂停 N」由总数推出 ——
 // 实时推送把一条监控改成暂停时,只要就地改 enabled,卡片与计数会同时跟着变。
 const rows = ref<OverviewItem[]>([])
@@ -270,17 +286,19 @@ let loadedOnce = false
 async function loadSnapshot(silent = false) {
   if (!silent) loading.value = true
   try {
-    // 变动流水、总览与节点并行拉:三者互不依赖,串行只会让首屏慢一拍。
+    // 变动流水、总览、在线节点与节点名称映射全部并行拉:四者互不依赖,避免两轮串行 RTT。
     const [overview, recent, agents] = await Promise.all([
       http.get('/overview'),
       http.get(`/state-changes?limit=${CHANGE_LIMIT}`),
       http.get('/agents'),
+      agentsStore.load(),
     ])
     changes.value = recent as unknown as OverviewChange[]
     // 暂停的监控也留在 rows 里(卡片不渲染,只进「已暂停」计数)。
-    rows.value = overview as unknown as OverviewItem[]
+    const overviewRows = overview as unknown as OverviewItem[]
+    rows.value = overviewRows
+    syncAlertMonitors(overviewRows)
     allAgents.value = agents as unknown as AgentFull[]
-    await agentsStore.load()
     loadedOnce = true
   } catch {
     // 一次快照失败(后端重启/网络抖动)不该让页面停在半空:下一轮兜底轮询会重试,
@@ -293,8 +311,8 @@ async function loadSnapshot(silent = false) {
 // loadNodes 只重拉节点汇总与名称映射(agent_changed 的合并出口)。
 async function loadNodes() {
   try {
-    allAgents.value = (await http.get('/agents')) as unknown as AgentFull[]
-    await agentsStore.load()
+    const [agents] = await Promise.all([http.get('/agents'), agentsStore.load()])
+    allAgents.value = agents as unknown as AgentFull[]
   } catch {
     /* 同上:下一轮兜底轮询会重试 */
   }
@@ -603,35 +621,33 @@ function pct(part: number, total: number): string {
               放在别处又得来回找。 -->
         <el-table-column :label="t('overview.columnMonitor')" min-width="280">
           <template #default="{ row }">
-            <div class="change-cell">
+            <div class="change-cell" @mouseleave="hideTip">
               <span class="change-dot" :class="row.toState === 'DOWN' ? 'down' : 'up'" />
               <!-- 名称过长时省略,原生 title 保留全名(标签与圆点不参与收缩)。 -->
               <span class="change-name" :title="row.monitorName">{{ row.monitorName }}</span>
-              <el-tooltip
-                :content="t('overview.changeFromTo', { from: row.fromState, to: row.toState })"
-                placement="top"
+              <el-tag
+                size="small"
+                disable-transitions
+                :type="row.toState === 'DOWN' ? 'danger' : 'success'"
+                @mouseenter="showTip($event.currentTarget, t('overview.changeFromTo', { from: row.fromState, to: row.toState }))"
               >
-                <el-tag
-                  size="small"
-                  disable-transitions
-                  :type="row.toState === 'DOWN' ? 'danger' : 'success'"
-                >
-                  {{ row.toState === 'DOWN' ? t('overview.changeDown') : t('overview.changeUp') }}
-                </el-tag>
-              </el-tooltip>
+                {{ row.toState === 'DOWN' ? t('overview.changeDown') : t('overview.changeUp') }}
+              </el-tag>
               <!-- 报警持续时长:只有恢复行有值(后端在恢复落记录时算好)。报错行不显示 ——
                    "要挂多久"在报错那一刻没人知道;恢复却没有时长(监控开局就是 DOWN、
                    配对记录被删)同样不显示,免得编出一个 0 秒。
                    悬停提示说清这个数从哪算起(判报警 → 恢复),两张表同一条提示。 -->
-              <el-tooltip
+              <el-tag
                 v-if="changeDuration(row)"
-                :content="t('common.alertDurationTip')"
-                placement="top"
+                size="small"
+                type="info"
+                effect="plain"
+                disable-transitions
+                class="duration-tag"
+                @mouseenter="showTip($event.currentTarget, t('common.alertDurationTip'))"
               >
-                <el-tag size="small" type="info" effect="plain" disable-transitions class="duration-tag">
-                  {{ t('common.durationTag', { duration: changeDuration(row) }) }}
-                </el-tag>
-              </el-tooltip>
+                {{ t('common.durationTag', { duration: changeDuration(row) }) }}
+              </el-tag>
             </div>
           </template>
         </el-table-column>
@@ -669,6 +685,21 @@ function pct(part: number, total: number): string {
           <div
             v-for="m in g.items"
             :key="m.id"
+            v-memo="[
+              m.name,
+              m.type,
+              m.url,
+              m.period,
+              cardState(m),
+              m.availability24h,
+              m.availability7d,
+              m.availability30d,
+              lastMetricText(m),
+              m.latencyMs,
+              m.agents,
+              i18nLocale,
+              agentsStore.version,
+            ]"
             class="mon-card"
             :class="`state-${cardState(m).toLowerCase()}`"
             @click="openDetail(m.id)"
@@ -725,20 +756,28 @@ function pct(part: number, total: number): string {
               </div>
             </div>
 
-            <div v-if="m.agents?.length" class="card-agents">
-              <el-tooltip
+            <div v-if="m.agents?.length" class="card-agents" @mouseleave="hideTip">
+              <span
                 v-for="a in m.agents"
                 :key="a.agentId"
-                :content="a.ok ? `${a.latencyMs}ms` : (a.error || t('common.failed'))"
-                placement="top"
-              >
-                <span class="adot" :class="{ bad: !a.ok }">{{ agentName(a.agentId) }}</span>
-              </el-tooltip>
+                class="adot"
+                :class="{ bad: !a.ok }"
+                @mouseenter="showAgentTip($event.currentTarget, a)"
+              >{{ agentName(a.agentId) }}</span>
             </div>
           </div>
         </div>
       </el-card>
     </div>
+
+    <el-tooltip
+      v-if="tipTarget !== null"
+      :visible="tipTarget !== null"
+      :virtual-ref="tipTarget"
+      virtual-triggering
+      placement="top"
+      :content="tipContent"
+    />
   </div>
 </template>
 
@@ -1032,7 +1071,7 @@ function pct(part: number, total: number): string {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   cursor: pointer;
   overflow: hidden;
-  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .mon-card::before {
@@ -1062,8 +1101,7 @@ function pct(part: number, total: number): string {
 }
 
 .mon-card:hover {
-  transform: translateY(-2px);
-  border-color: #cbd5e1;
+  border-color: #94a3b8;
   box-shadow: var(--um-shadow-md);
 }
 
