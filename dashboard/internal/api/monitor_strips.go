@@ -113,9 +113,7 @@ func (a *API) listMonitorStrips(r *ghttp.Request) {
 		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "编码失败"})
 		return
 	}
-	r.Response.Header().Set("Content-Type", "application/json; charset=utf-8")
-	r.Response.Write(body)
-	r.Exit()
+	writeJSONBytes(r, body)
 }
 
 // stripsResponse 是 GET /monitors/strips 的响应外壳(与其它接口的 {code,data} 同形)。
