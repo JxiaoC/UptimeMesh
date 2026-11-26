@@ -90,8 +90,14 @@ func New(ctx context.Context, path string) (*Store, error) {
 	db.SetConnMaxLifetime(0)
 
 	// 读连接池:几条连接足够(本项目读并发本就不高),给 4 条让慢读(占用统计)
-	// 排队时不至于堵死其他读请求。同样挂 busy_timeout 等连接级 PRAGMA。
-	dbRead, err := sql.Open("sqlite", dsn)
+	// 排队时不至于堵死其他读请求。同样挂 busy_timeout 等连接级 PRAGMA;另外读池开
+	// mmap(写池不开,原因见 dsnOfRead 的说明)。
+	dsnRead, err := dsnOfRead(path)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	dbRead, err := sql.Open("sqlite", dsnRead)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("打开 SQLite 读连接失败: %w", err)
@@ -119,9 +125,22 @@ func New(ctx context.Context, path string) (*Store, error) {
 	return s, nil
 }
 
-// dsnOf 组装 DSN。PRAGMA 走 DSN 参数,保证连接池里每条连接都生效
+// dsnOf 组装写池的 DSN。PRAGMA 走 DSN 参数,保证连接池里每条连接都生效
 // (journal_mode 本身持久化在库文件上,其余为连接级设置)。
-func dsnOf(path string) (string, error) {
+func dsnOf(path string) (string, error) { return buildDSN(path, false) }
+
+// dsnOfRead 组装读池的 DSN:在写池基础上多开 mmap。
+//
+// 为什么写池不开 mmap:内存映射会让 VACUUM(设置页「压缩数据库」,跑在唯一写连接上)
+// 在部分平台上表现为长时间不返回(本地 Windows 实测该用例本就容易卡住,不值得再叠
+// 一个不确定因素),而写路径真正的大范围扫描只有保留期清理 —— 索引补齐后它按
+// created_at / scheduled_at 范围取数,8MB 页缓存已足够。读池不同:占用统计要扫全库
+// (dbstat,线上 1.7GB 库实测 40s+),mmap 让冷读走 OS 页缓存、跨连接共享且按需回收,
+// 对常驻内存几乎没有影响。
+func dsnOfRead(path string) (string, error) { return buildDSN(path, true) }
+
+// buildDSN 是 dsnOf / dsnOfRead 的实现。
+func buildDSN(path string, mmap bool) (string, error) {
 	if path == "" {
 		return "", errors.New("SQLite 路径不能为空")
 	}
@@ -141,6 +160,15 @@ func dsnOf(path string) (string, error) {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
 	q.Add("_pragma", "foreign_keys(1)")
+	// 页缓存:SQLite 默认只有 2MB,对大表(22M 行的 results 量级)等于没有 ——
+	// 保留期清理、占用统计都是大范围扫描,能否命中缓存直接决定耗时。cache_size 是
+	// **每连接**的(写 1 + 读 4 共 5 条),故只给 8MB(合计上限 40MB,在容器 512MB
+	// 的限额内安全)。
+	q.Add("_pragma", "cache_size(-8192)")
+	if mmap {
+		// 64MB:跨连接共享的文件映射,由操作系统按需回收,不占常驻堆。
+		q.Add("_pragma", "mmap_size(67108864)")
+	}
 	return "file:" + filepath.ToSlash(abs) + "?" + q.Encode(), nil
 }
 

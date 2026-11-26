@@ -145,12 +145,17 @@ func (s *Store) DeleteStateChangesByMonitors(ctx context.Context, ids []ID) erro
 // 变动记录按 RoundID 关联回 rounds 取展示明细(rounds.go 的 listMonitorStateChanges
 // 会静默跳过查不到的轮次),轮次纳入保留期后,被清轮次引用的变动记录就成了永远
 // 渲染不出来的孤儿行 —— 跟随同一条保留期清理,维持"变动记录都能配到轮次"的不变量。
-// 表量级很小(只在状态翻转时写),单条 DELETE 不分批。返回删除条数。
-func (s *Store) PruneOldStateChanges(ctx context.Context, cutoff time.Time) (int64, error) {
+// 表量级很小(只在状态翻转时写),单条 DELETE 不分批;第三个返回值恒为 false
+// (接口形状与其余清理一致,便于 retention 统一汇总与判断积压)。
+func (s *Store) PruneOldStateChanges(ctx context.Context, cutoff time.Time) (int64, bool, error) {
 	res, err := s.db.ExecContext(ctx,
 		`DELETE FROM monitor_state_changes WHERE changed_at < ?`, unixSec(cutoff))
 	if err != nil {
-		return 0, normalizeErr(err)
+		return 0, false, normalizeErr(err)
 	}
-	return res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, false, normalizeErr(err)
+	}
+	return n, false, nil
 }

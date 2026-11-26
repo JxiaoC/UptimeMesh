@@ -31,7 +31,9 @@ Dashboard 的持久化改为**单文件 SQLite**,驱动用 `modernc.org/sqlite`(
 - **时间统一 UTC Unix 秒**(`INTEGER`);`hourly_stats.hour` 例外,存 `HourID()` 的 `YYYYMMDDHH` 桶键,便于按小时直查与字符串比较。
 - **字符串数组/结构化字段存 JSON 文本**(`assigned_agent_ids`、`channel_ids`、`notify_templates` 等),空值存 `NULL`。
 - **表结构在 `internal/store/schema.sql`**(`go:embed`,全部 `IF NOT EXISTS`,可重复执行)。无历史数据与历史版本,暂不引入迁移框架;schema 首次演进时再加 `PRAGMA user_version` 顺序迁移。
-- **保留期清理分批执行**(每批 5000 行):单条大事务会长时间持写锁,阻塞轮次与结果的写入路径。
+- **保留期清理分批执行**(每批 2 万行、单轮上限 50 批 ≈ 100 万行):单条大事务会长时间持写锁,阻塞轮次与结果的写入路径;批次之间语句结束即把写连接还给连接池,业务写可以插进来。
+- **保留期清理不得同步跑在启动路径上**:首轮由 `retention.Start` 在后台延迟执行(2026-11-26 修复)。此前是 `cmd/main.go` 在 `s.Run()` 之前同步调用,清理一慢(全表扫描、大量积压)整个进程就起不来 —— 线上表现是日志停在「已加载地域库」之后静默几分钟。
+- **清理语句必须走索引**:三条按时间列过滤的 DELETE(results.created_at / rounds.scheduled_at / monitor_state_changes.changed_at)各配一条单列索引;复合索引以 monitor_id 打头,对「只按时间过滤」用不上,退化成全表扫描时连「没有过期行」都要扫完整表。
 - **口径修正**:`results` 新增 `scheduled_at` 列(所属轮次计划时间),窗口过滤与小时分桶统一以它为准。原实现用 `createdAt` 过滤、用 `rounds.scheduledAt` 分桶,两个时间口径不一致。
 
 ## 已知后果与退出条件

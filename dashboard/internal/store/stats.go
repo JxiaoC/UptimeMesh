@@ -567,12 +567,48 @@ func (s *Store) readDBStats(ctx context.Context) (*DBStats, error) {
 
 // pruneBatchSize 保留期清理的单批删除行数。
 // SQLite 同时只允许一个写事务,一次性删除整表会让写路径长时间等待,
-// 故分批删除并让出连接(ADR-0005)。
-const pruneBatchSize = 5000
+// 故分批删除并让出连接(ADR-0005)。取 20000 而不是更小:索引补齐后
+// (schema.sql 的 idx_results_created / idx_rounds_scheduled)单批代价主要落在
+// 「事务提交 + WAL 检查点」而不是行数上,放大批次能把同一份积压要跑的语句数与
+// fsync 次数压到原来的 1/4。
+const pruneBatchSize = 20000
 
-// pruneMaxBatches 单次清理的批数上限,避免极端情况下长时间占用调度协程;
-// 剩余部分由下一轮(每小时)继续清理。
-const pruneMaxBatches = 200
+// pruneMaxBatches 单轮清理的批数上限,避免极端情况下长时间占用唯一写连接;
+// 剩余部分由下一轮(每小时)继续清理。20000 × 50 = 100 万行/轮(与原
+// 5000 × 200 的上限一致,只是同样的量少跑 4 倍的语句)。
+const pruneMaxBatches = 50
+
+// PruneRunLimit 单轮清理最多删除的行数(pruneBatchSize × pruneMaxBatches)。
+// 达到它说明可能仍有积压,调用方(retention)据此提示「留待下一轮继续」。
+const PruneRunLimit = pruneBatchSize * pruneMaxBatches
+
+// pruneBatched 反复执行同一条「最多删 pruneBatchSize 行」的 DELETE,直到删不满
+// 一批(说明过期行已清空)或达到批次上限。批次之间语句结束即把唯一写连接还给
+// 连接池,调度器/HTTP 的写可以插进来(ADR-0005)。
+//
+// 返回删除总数与「是否因批次上限提前结束」:true 表示可能仍有积压,需要下一轮继续。
+func (s *Store) pruneBatched(ctx context.Context, query string, args ...any) (int64, bool, error) {
+	var total int64
+	for i := 0; i < pruneMaxBatches; i++ {
+		if err := ctx.Err(); err != nil {
+			// 单轮时限到了:已提交的批次都是完整事务,直接收手,下一轮继续。
+			return total, true, err
+		}
+		res, err := s.db.ExecContext(ctx, query, args...)
+		if err != nil {
+			return total, false, normalizeErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, false, normalizeErr(err)
+		}
+		total += n
+		if n < pruneBatchSize {
+			return total, false, nil
+		}
+	}
+	return total, true, nil
+}
 
 // HourlyStatsRetentionDays 小时级聚合的固定保留天数。
 //
@@ -592,77 +628,31 @@ const HourlyStatsRetentionDays = 31
 // 轮次曾设计为永不清理(趋势图唯一数据源),但 60 秒粒度的老龄点没有阅读场景——
 // 长窗口可用率与趋势由 hourly_stats 的小时桶承接,故纳入与 results 相同的保留期。
 // 仅删非 OPEN 行:残留 OPEN 轮次由启动收口兜底,不与清理竞争。分批删除并让出
-// 唯一写连接(ADR-0005)。返回删除条数。
-func (s *Store) PruneOldRounds(ctx context.Context, cutoff time.Time) (int64, error) {
-	var total int64
-	for i := 0; i < pruneMaxBatches; i++ {
-		res, err := s.db.ExecContext(ctx, `DELETE FROM rounds WHERE id IN (
-			SELECT id FROM rounds WHERE scheduled_at < ? AND state<>? LIMIT ?)`,
-			unixSec(cutoff), RoundStateOpen, pruneBatchSize)
-		if err != nil {
-			return total, normalizeErr(err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return total, normalizeErr(err)
-		}
-		total += n
-		if n < pruneBatchSize {
-			break
-		}
-	}
-	return total, nil
+// 唯一写连接(ADR-0005)。返回删除条数与「是否达到单轮上限」。
+func (s *Store) PruneOldRounds(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+	return s.pruneBatched(ctx, `DELETE FROM rounds WHERE id IN (
+		SELECT id FROM rounds WHERE scheduled_at < ? AND state<>? LIMIT ?)`,
+		unixSec(cutoff), RoundStateOpen, pruneBatchSize)
 }
 
 // PruneOldHourlyStats 删除 cutoff 之前的小时聚合桶(票 09 后台清理)。
 //
 // hour 是 YYYYMMDDHH(UTC)的定宽文本键,字典序即时间序,故直接按字符串比较;
 // 与 PruneOldResults 一样分批删除并让出唯一写连接(ADR-0005)。
-// 返回删除条数。
-func (s *Store) PruneOldHourlyStats(ctx context.Context, cutoff time.Time) (int64, error) {
-	before := HourBucket(cutoff)
-	var total int64
-	for i := 0; i < pruneMaxBatches; i++ {
-		res, err := s.db.ExecContext(ctx, `DELETE FROM hourly_stats WHERE id IN (
-			SELECT id FROM hourly_stats WHERE hour < ? LIMIT ?)`,
-			before, pruneBatchSize)
-		if err != nil {
-			return total, normalizeErr(err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return total, normalizeErr(err)
-		}
-		total += n
-		if n < pruneBatchSize {
-			break
-		}
-	}
-	return total, nil
+// 返回删除条数与「是否达到单轮上限」。
+func (s *Store) PruneOldHourlyStats(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+	return s.pruneBatched(ctx, `DELETE FROM hourly_stats WHERE id IN (
+		SELECT id FROM hourly_stats WHERE hour < ? LIMIT ?)`,
+		HourBucket(cutoff), pruneBatchSize)
 }
 
 // PruneOldResults 删除 cutoff 之前的原始结果(票 09 后台清理,不碰聚合)。
 // 聚合的清理是独立的一条策略,见 PruneOldHourlyStats。
-// 返回删除条数。
-func (s *Store) PruneOldResults(ctx context.Context, cutoff time.Time) (int64, error) {
-	var total int64
-	for i := 0; i < pruneMaxBatches; i++ {
-		res, err := s.db.ExecContext(ctx, `DELETE FROM results WHERE id IN (
-			SELECT id FROM results WHERE created_at < ? LIMIT ?)`,
-			unixSec(cutoff), pruneBatchSize)
-		if err != nil {
-			return total, normalizeErr(err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return total, normalizeErr(err)
-		}
-		total += n
-		if n < pruneBatchSize {
-			break
-		}
-	}
-	return total, nil
+// 返回删除条数与「是否达到单轮上限」。
+func (s *Store) PruneOldResults(ctx context.Context, cutoff time.Time) (int64, bool, error) {
+	return s.pruneBatched(ctx, `DELETE FROM results WHERE id IN (
+		SELECT id FROM results WHERE created_at < ? LIMIT ?)`,
+		unixSec(cutoff), pruneBatchSize)
 }
 
 // CountResults 统计结果行数(测试与诊断用);cutoff 非零时只统计 createdAt 早于它的行。
