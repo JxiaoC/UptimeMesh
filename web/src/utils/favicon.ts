@@ -4,6 +4,8 @@ const iconSize = 64
 let iconImage: HTMLImageElement | undefined
 let iconLoad: Promise<HTMLImageElement> | undefined
 let renderVersion = 0
+let appliedKey: string | null = null
+const badgeDataUrlCache = new Map<string, string>()
 
 function loadIcon(): Promise<HTMLImageElement> {
   if (iconImage?.complete) return Promise.resolve(iconImage)
@@ -32,11 +34,23 @@ function iconLink(): HTMLLinkElement {
 }
 
 export async function setFaviconAlertCount(count: number): Promise<void> {
+  const label = count <= 0 ? '0' : count > 99 ? '99+' : String(count)
+  if (label === appliedKey) return
+
   const version = ++renderVersion
   const link = iconLink()
   if (count <= 0) {
+    appliedKey = '0'
     link.type = 'image/x-icon'
     link.href = fallbackHref
+    return
+  }
+
+  const cached = badgeDataUrlCache.get(label)
+  if (cached) {
+    appliedKey = label
+    link.type = 'image/png'
+    link.href = cached
     return
   }
 
@@ -50,7 +64,6 @@ export async function setFaviconAlertCount(count: number): Promise<void> {
     if (!context) return
 
     context.drawImage(image, 0, 0, iconSize, iconSize)
-    const label = count > 99 ? '99+' : String(count)
     const badgeWidth = iconSize - 4
     const badgeHeight = 40
     const x = (iconSize - badgeWidth) / 2
@@ -64,10 +77,14 @@ export async function setFaviconAlertCount(count: number): Promise<void> {
     context.textAlign = 'center'
     context.textBaseline = 'middle'
     context.fillText(label, iconSize / 2, y + badgeHeight / 2 + 0.5)
+    const dataUrl = canvas.toDataURL('image/png')
+    badgeDataUrlCache.set(label, dataUrl)
+    appliedKey = label
     link.type = 'image/png'
-    link.href = canvas.toDataURL('image/png')
+    link.href = dataUrl
   } catch {
     if (version === renderVersion) {
+      appliedKey = '0'
       link.href = fallbackHref
       link.type = 'image/x-icon'
     }

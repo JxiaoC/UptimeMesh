@@ -2,11 +2,18 @@
 import { computed, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { http, TOKEN_KEY } from '../api/http'
+import { TOKEN_KEY } from '../api/http'
 import { connected, connectionId, onRealtime } from '../api/realtime'
 import LocaleSwitch from '../components/LocaleSwitch.vue'
 import UmIcon, { type IconName } from '../components/UmIcon.vue'
 import MonitorDetailDialog from '../views/MonitorDetailDialog.vue'
+import {
+  alertCount,
+  alertInitialized,
+  bindAlertRealtime,
+  fetchAlertSnapshot,
+  resetAlertSummary,
+} from '../utils/alertSummary'
 import { setFaviconAlertCount } from '../utils/favicon'
 
 const { t } = useI18n()
@@ -30,85 +37,49 @@ onMounted(() => {
 onUnmounted(() => off?.())
 provide('agentsVersion', agentsVersion)
 
-interface MonitorStatus { enabled: boolean; displayState: string }
-const alertCount = ref(0)
-let alertTimer: number | undefined
+// 全局告警数(侧栏角标 + 顶栏胶囊 + 浏览器标签页图标):
+// 平时完全由 WS 事件在内存里增量维护(0 HTTP 请求);
+// 总览页与监控列表页拉取自身快照时会顺带调用 syncAlertMonitors,
+// 因此只有停留在其它页面时才需要轻量级 GET /monitors 做首次与兜底对齐。
 let alertPollTimer: number | undefined
-let alertRefreshPending = false
-let alertRefreshRunning = false
-let alertRefreshAgain = false
-let alertSequence = 0
+let offAlertRealtime: (() => void) | undefined
 
-function updateFavicon() {
-  setFaviconAlertCount(alertCount.value)
+function routeHasOwnMonitorSnapshot(): boolean {
+  return route.name === 'overview' || route.name === 'monitors'
 }
 
-async function refreshAlertCount() {
-  if (alertRefreshRunning) {
-    alertRefreshAgain = true
-    return
+function maybeFetchAlertSnapshot() {
+  if (!routeHasOwnMonitorSnapshot()) {
+    void fetchAlertSnapshot()
   }
-  alertRefreshRunning = true
-  const sequence = ++alertSequence
-  try {
-    const monitors = (await http.get('/overview')) as MonitorStatus[]
-    if (sequence === alertSequence) {
-      alertCount.value = monitors.filter((m) => m.enabled && m.displayState === 'DOWN').length
-      updateFavicon()
-    }
-  } catch {
-    // Keep the last known count during transient API failures.
-  } finally {
-    alertRefreshRunning = false
-    if (alertRefreshAgain) {
-      alertRefreshAgain = false
-      scheduleAlertRefresh()
-    }
-  }
-}
-
-function scheduleAlertRefresh() {
-  if (alertRefreshPending) return
-  alertRefreshPending = true
-  alertTimer = window.setTimeout(() => {
-    alertRefreshPending = false
-    void refreshAlertCount()
-  }, 400)
 }
 
 function startAlertPolling(live: boolean) {
   if (alertPollTimer !== undefined) clearInterval(alertPollTimer)
-  alertPollTimer = window.setInterval(() => void refreshAlertCount(), live ? 30000 : 5000)
+  alertPollTimer = window.setInterval(maybeFetchAlertSnapshot, live ? 30000 : 5000)
 }
 
-const alertEvents = [
-  'round_finalized',
-  'monitor_flipped',
-  'monitor_changed',
-  'monitors_changed',
-  'monitor_deleted',
-  'monitors_deleted',
-]
-let alertOffs: (() => void)[] = []
 onMounted(() => {
-  void refreshAlertCount()
-  alertOffs = alertEvents.map((event) => onRealtime(event, scheduleAlertRefresh))
+  offAlertRealtime = bindAlertRealtime()
+  if (!alertInitialized.value && !routeHasOwnMonitorSnapshot()) {
+    void fetchAlertSnapshot()
+  }
   startAlertPolling(connected.value)
 })
 watch(connected, (live) => {
   startAlertPolling(live)
-  if (live) scheduleAlertRefresh()
 })
 watch(connectionId, (next, previous) => {
-  if (previous > 0 && next !== previous) scheduleAlertRefresh()
+  if (previous > 0 && next !== previous) maybeFetchAlertSnapshot()
 })
-watch(alertCount, updateFavicon)
+watch(alertCount, (count) => {
+  void setFaviconAlertCount(count)
+}, { immediate: true })
 onUnmounted(() => {
-  alertOffs.forEach((offFn) => offFn())
-  if (alertTimer !== undefined) clearTimeout(alertTimer)
+  offAlertRealtime?.()
   if (alertPollTimer !== undefined) clearInterval(alertPollTimer)
-  alertSequence++
-  setFaviconAlertCount(0)
+  resetAlertSummary()
+  void setFaviconAlertCount(0)
 })
 
 // 导航项放 computed:切语言后 t() 重新求值,菜单文案立即跟着变
@@ -375,7 +346,7 @@ const currentNavLabel = computed(() => {
 
 .conn-card.is-live .conn-dot {
   background: #10b981;
-  animation: um-pulse-ring 2.2s infinite;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
 }
 
 .conn-card.is-poll .conn-dot {
@@ -394,8 +365,7 @@ const currentNavLabel = computed(() => {
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(10px);
+  background: #ffffff;
   border-bottom: 1px solid var(--um-border);
   z-index: 10;
   flex: none;
@@ -453,7 +423,7 @@ const currentNavLabel = computed(() => {
   height: 6px;
   border-radius: 50%;
   background: var(--um-down);
-  animation: um-pulse-danger 2s infinite;
+  animation: um-pulse-danger 2s ease-in-out infinite;
 }
 
 .topbar-right {
@@ -490,7 +460,7 @@ const currentNavLabel = computed(() => {
 }
 .live-pill.is-live .live-dot {
   background: var(--um-up);
-  animation: um-pulse-ring 2.2s infinite;
+  box-shadow: 0 0 0 2.5px rgba(16, 185, 129, 0.22);
 }
 .live-pill.is-poll .live-dot {
   background: var(--um-breach);
