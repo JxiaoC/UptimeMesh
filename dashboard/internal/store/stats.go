@@ -261,6 +261,82 @@ func (s *Store) Availabilities(ctx context.Context, monitorID ID,
 	return out, nil
 }
 
+// AvailabilitiesByMonitors 批量计算多个监控在给定窗口组(如 24h/7d/30d)内的可用率。
+// 复用一次 Prepare 语句扫描 idx_hourly_stats_monitor_hour 的窄列(hour, valid, success),
+// 在扫描行时直接累加各窗口计数,省去 N 次 SQL 解析与成千上万个 HourlyStat 临时对象分配。
+func (s *Store) AvailabilitiesByMonitors(ctx context.Context, monitorIDs []ID,
+	windows ...time.Duration) (map[string][]AvailabilityWindow, error) {
+	out := make(map[string][]AvailabilityWindow, len(monitorIDs))
+	if len(monitorIDs) == 0 || len(windows) == 0 {
+		return out, nil
+	}
+	longest := windows[0]
+	for _, w := range windows[1:] {
+		if w > longest {
+			longest = w
+		}
+	}
+	now := time.Now()
+	oldestCutoff := HourBucket(now.Add(-longest))
+	cutoffs := make([]string, len(windows))
+	for i, w := range windows {
+		cutoffs[i] = HourBucket(now.Add(-w))
+	}
+
+	stmt, err := s.dbRead.PrepareContext(ctx,
+		`SELECT hour, valid, success FROM hourly_stats WHERE monitor_id=? AND hour>=?`)
+	if err != nil {
+		return nil, normalizeErr(err)
+	}
+	defer stmt.Close()
+
+	validSums := make([]int, len(windows))
+	successSums := make([]int, len(windows))
+	for _, id := range monitorIDs {
+		for i := range windows {
+			validSums[i] = 0
+			successSums[i] = 0
+		}
+		rows, err := stmt.QueryContext(ctx, id.Hex(), oldestCutoff)
+		if err != nil {
+			return nil, normalizeErr(err)
+		}
+		for rows.Next() {
+			var (
+				hour           string
+				valid, success int
+			)
+			if err = rows.Scan(&hour, &valid, &success); err != nil {
+				rows.Close()
+				return nil, normalizeErr(err)
+			}
+			for i, cutoff := range cutoffs {
+				if hour >= cutoff {
+					validSums[i] += valid
+					successSums[i] += success
+				}
+			}
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return nil, normalizeErr(err)
+		}
+		rows.Close()
+
+		list := make([]AvailabilityWindow, len(windows))
+		for i, w := range windows {
+			item := AvailabilityWindow{Window: w}
+			if validSums[i] > 0 {
+				item.Rate = float64(successSums[i]) / float64(validSums[i]) * 100
+				item.OK = true
+			}
+			list[i] = item
+		}
+		out[id.Hex()] = list
+	}
+	return out, nil
+}
+
 // DBStats 数据库整体占用:页数与页大小换算 + 全库行数(按合计降序)。
 type DBStats struct {
 	Name        string `json:"name"`

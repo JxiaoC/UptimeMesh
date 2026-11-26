@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 )
 
@@ -392,7 +393,7 @@ func (s *Store) ListRoundsByMonitor(ctx context.Context, monitorID ID, limit int
 // FindLatestClosed 最近一个定稿轮次(含 UNKNOWN;总览卡片"最近轮"用)。
 func (s *Store) FindLatestClosed(ctx context.Context, monitorID ID) (*Round, bool, error) {
 	row := s.dbRead.QueryRowContext(ctx, `SELECT `+roundCols+` FROM rounds
-		WHERE monitor_id=? AND state<>? ORDER BY scheduled_at DESC LIMIT 1`,
+		WHERE monitor_id=? AND state<>? ORDER BY scheduled_at DESC, rowid DESC LIMIT 1`,
 		monitorID, RoundStateOpen)
 	r, err := scanRound(row)
 	if err == ErrNotFound {
@@ -402,6 +403,33 @@ func (s *Store) FindLatestClosed(ctx context.Context, monitorID ID) (*Round, boo
 		return nil, false, err
 	}
 	return r, true, nil
+}
+
+// FindLatestClosedByMonitors 批量取每个监控最近一个定稿轮次(总览接口专用)。
+// 与 ListRecentRoundsByMonitors 同理:复用一次 Prepare + idx_rounds_monitor_scheduled 反向索引
+// 扫描并在 LIMIT 1 处立即停下,避免窗口函数全分区扫描,同时省去 N 次 SQL 解析开销。
+func (s *Store) FindLatestClosedByMonitors(ctx context.Context, monitorIDs []ID) (map[string]*Round, error) {
+	out := make(map[string]*Round, len(monitorIDs))
+	if len(monitorIDs) == 0 {
+		return out, nil
+	}
+	stmt, err := s.dbRead.PrepareContext(ctx, `SELECT `+roundCols+` FROM rounds
+		WHERE monitor_id=? AND state<>? ORDER BY scheduled_at DESC, rowid DESC LIMIT 1`)
+	if err != nil {
+		return nil, normalizeErr(err)
+	}
+	defer stmt.Close()
+	for _, id := range monitorIDs {
+		r, err := scanRound(stmt.QueryRowContext(ctx, id.Hex(), RoundStateOpen))
+		if err == ErrNotFound {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out[id.Hex()] = r
+	}
+	return out, nil
 }
 
 func (s *Store) InsertResult(ctx context.Context, cr *CheckResult) error {
@@ -554,6 +582,59 @@ func (s *Store) FindResultsByRound(ctx context.Context, roundID ID) ([]*CheckRes
 		out = append(out, &cr)
 	}
 	return out, normalizeErr(rows.Err())
+}
+
+// FindResultsByRounds 批量读取多轮次下各节点的回传结果(总览接口专用,走 idx_results_round_agent)。
+// 按 200 个轮次分批查询,把 200+ 次独立 SQL 往返合并为 1~2 次索引查询。
+func (s *Store) FindResultsByRounds(ctx context.Context, roundIDs []ID) (map[string][]*CheckResult, error) {
+	out := make(map[string][]*CheckResult, len(roundIDs))
+	if len(roundIDs) == 0 {
+		return out, nil
+	}
+	const chunkSize = 200
+	for start := 0; start < len(roundIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(roundIDs) {
+			end = len(roundIDs)
+		}
+		chunk := roundIDs[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id.Hex()
+		}
+		rows, err := s.dbRead.QueryContext(ctx, `SELECT id, round_id, monitor_id, agent_id, ok,
+			latency_ms, http_status, error, speed_kbps, late, scheduled_at, created_at
+			FROM results WHERE round_id IN (`+placeholders+`) ORDER BY round_id, agent_id`, args...)
+		if err != nil {
+			return nil, normalizeErr(err)
+		}
+		for rows.Next() {
+			var (
+				cr                   CheckResult
+				httpStatus           int
+				errText              string
+				late                 bool
+				scheduled, createdAt int64
+			)
+			if err = rows.Scan(&cr.ID, &cr.RoundID, &cr.MonitorID, &cr.AgentID, &cr.OK,
+				&cr.LatencyMs, &httpStatus, &errText, &cr.SpeedKbps, &late,
+				&scheduled, &createdAt); err != nil {
+				rows.Close()
+				return nil, normalizeErr(err)
+			}
+			cr.HTTPStatus, cr.Error, cr.Late = httpStatus, errText, late
+			cr.ScheduledAt, cr.CreatedAt = fromUnixSec(scheduled), fromUnixSec(createdAt)
+			key := cr.RoundID.Hex()
+			out[key] = append(out[key], &cr)
+		}
+		if err = rows.Err(); err != nil {
+			rows.Close()
+			return nil, normalizeErr(err)
+		}
+		rows.Close()
+	}
+	return out, nil
 }
 
 // CountRoundsWithState 某监控各定稿状态轮次数(总览/详情用)。

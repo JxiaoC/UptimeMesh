@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net"
 	"strconv"
 	"strings"
@@ -159,14 +160,44 @@ func bucketLabel(at time.Time, bucket time.Duration) string {
 // overviewAvailabilityWindows 总览卡片展示的可用率窗口(24h/7d/30d)。
 var overviewAvailabilityWindows = []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour}
 
-// availabilityValue 取指定窗口的可用率展示值:窗口内无样本返回 nil,前端显示「—」。
-func availabilityValue(list []store.AvailabilityWindow, window time.Duration) any {
+// availabilityPtr 取指定窗口的可用率展示值:窗口内无样本返回 nil(JSON 序列化为 null,前端显示「—」)。
+func availabilityPtr(list []store.AvailabilityWindow, window time.Duration) *float64 {
 	for _, w := range list {
 		if w.Window == window && w.OK {
-			return round2(w.Rate)
+			v := round2(w.Rate)
+			return &v
 		}
 	}
 	return nil
+}
+
+type overviewResponse struct {
+	Code int            `json:"code"`
+	Data []overviewItem `json:"data"`
+}
+
+type overviewItem struct {
+	ID              string             `json:"id"`
+	Name            string             `json:"name"`
+	Type            string             `json:"type"`
+	Group           string             `json:"group"`
+	Enabled         bool               `json:"enabled"`
+	URL             string             `json:"url"`
+	Period          int                `json:"period"`
+	Threshold       float64            `json:"threshold"`
+	SpeedUnit       *string            `json:"speedUnit,omitempty"`
+	ThresholdValue  *float64           `json:"thresholdValue,omitempty"`
+	DisplayState    string             `json:"displayState"`
+	LatencyMs       float64            `json:"latencyMs"`
+	Availability24h *float64           `json:"availability24h"`
+	Availability7d  *float64           `json:"availability7d"`
+	Availability30d *float64           `json:"availability30d"`
+	LastSuccessRate *float64           `json:"lastSuccessRate,omitempty"`
+	LastRoundState  *string            `json:"lastRoundState,omitempty"`
+	LastRoundAt     *string            `json:"lastRoundAt,omitempty"`
+	LastSpeedKbps   *float64           `json:"lastSpeedKbps,omitempty"`
+	LastSpeed       *float64           `json:"lastSpeed,omitempty"`
+	Agents          []webhub.AgentTile `json:"agents"`
 }
 
 // overview 每监控:展示状态、最近轮、24h/7d/30d 可用率、各节点最新结果。
@@ -175,79 +206,104 @@ func availabilityValue(list []store.AvailabilityWindow, window time.Duration) an
 // 旧值,查看/恢复它的地方是「监控」页。但顶部汇总仍要提示「已暂停 N 个」,所以暂停
 // 监控照样返回一行身份信息——只有 id/名称/类型/分组/周期与 PAUSED 状态,不带任何
 // 统计,因而也不必为它查最近轮、小时聚合与节点明细;前端按 enabled 过滤并计数。
+//
+// 性能路径:全部启用监控的告警状态、最近定稿轮、小时可用率窗口、节点样本统一在循环外
+// 批量/复用预编译语句一次取齐,组装用类型化 encoding/json + gzip 压缩输出,避免 200+
+// 监控时的 3N 次独立查询、十几万个临时结构体分配以及 80KB+ 明文传输。
 func (a *API) overview(r *ghttp.Request) {
-	monitors, err := a.Store.ListMonitors(r.Context())
+	ctx := r.Context()
+	monitors, err := a.Store.ListMonitors(ctx)
 	if err != nil {
 		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "查询失败"})
 		return
 	}
-	// 只取启用中监控的告警状态行:暂停的那些连状态都用不上(DisplayState 直接给 PAUSED)。
-	ids := make([]string, 0, len(monitors))
+	// 只取启用中监控的状态、最近轮、可用率与节点明细:暂停的监控直接给 PAUSED。
+	enabledHex := make([]string, 0, len(monitors))
+	enabledIDs := make([]store.ID, 0, len(monitors))
 	for _, m := range monitors {
 		if m.Enabled {
-			ids = append(ids, m.ID.Hex())
+			enabledHex = append(enabledHex, m.ID.Hex())
+			enabledIDs = append(enabledIDs, m.ID)
 		}
 	}
-	states := a.Store.GetMonitorStatesByIDs(r.Context(), ids)
+	states := a.Store.GetMonitorStatesByIDs(ctx, enabledHex)
+	latestRounds, _ := a.Store.FindLatestClosedByMonitors(ctx, enabledIDs)
+	availsByMonitor, _ := a.Store.AvailabilitiesByMonitors(ctx, enabledIDs, overviewAvailabilityWindows...)
 
-	out := make([]g.Map, 0, len(monitors))
-	for _, m := range monitors {
-		v := g.Map{
-			"id": m.ID.Hex(), "name": m.Name, "type": m.Type, "group": m.Group,
-			"enabled": m.Enabled, "url": urlOf(m), "period": m.Period,
-			// threshold 是卡片排序的判据:最近轮判定值低于它 = 「低于阈值」(黄色预警),
-			// 与状态条同一口径。前端不重新发明阈值语义,只做 lastValue < threshold 比较。
-			"threshold":       m.Threshold,
-			"displayState":    DisplayState(m, states[m.ID.Hex()]),
-			"latencyMs":       0.0,
-			"availability24h": nil,
-			"availability7d":  nil,
-			"availability30d": nil,
-			"agents":          []webhub.AgentTile{},
+	roundIDs := make([]store.ID, 0, len(latestRounds))
+	for _, rd := range latestRounds {
+		if rd != nil {
+			roundIDs = append(roundIDs, rd.ID)
 		}
-		// 下载速度监控:阈值单位、比较单位的阈值(KB/s)与最新速度随行带出,
-		// 前端才能把卡片第 4 格显示成「最新速度」并按速度阈值分档。
+	}
+	resultsByRound, _ := a.Store.FindResultsByRounds(ctx, roundIDs)
+
+	out := make([]overviewItem, 0, len(monitors))
+	for _, m := range monitors {
+		hexID := m.ID.Hex()
+		item := overviewItem{
+			ID:           hexID,
+			Name:         m.Name,
+			Type:         m.Type,
+			Group:        m.Group,
+			Enabled:      m.Enabled,
+			URL:          urlOf(m),
+			Period:       m.Period,
+			Threshold:    m.Threshold,
+			DisplayState: DisplayState(m, states[hexID]),
+			Agents:       []webhub.AgentTile{},
+		}
 		if m.Type == checkconfig.TypeDownload {
-			v["speedUnit"] = m.SpeedUnit
-			v["thresholdValue"] = round2(checkconfig.FromKbps(thresholdOf(m), m.SpeedUnit))
+			unit := m.SpeedUnit
+			tv := round2(checkconfig.FromKbps(thresholdOf(m), m.SpeedUnit))
+			item.SpeedUnit = &unit
+			item.ThresholdValue = &tv
 		}
 		if !m.Enabled {
-			out = append(out, v)
+			out = append(out, item)
 			continue
 		}
-		last, hasLast, _ := a.Store.FindLatestClosed(r.Context(), m.ID)
-		// 三个窗口共用一次小时聚合查询。
-		avails, _ := a.Store.Availabilities(r.Context(), m.ID, overviewAvailabilityWindows...)
-		v["availability24h"] = availabilityValue(avails, 24*time.Hour)
-		v["availability7d"] = availabilityValue(avails, 7*24*time.Hour)
-		v["availability30d"] = availabilityValue(avails, 30*24*time.Hour)
-		v["agents"] = a.agentSummary(r, m, last)
-		if hasLast && last != nil {
-			v["lastSuccessRate"] = round2(last.SuccessRate)
-			v["lastRoundState"] = last.State
-			v["lastRoundAt"] = fmtTime(last.ScheduledAt)
+		avails := availsByMonitor[hexID]
+		item.Availability24h = availabilityPtr(avails, 24*time.Hour)
+		item.Availability7d = availabilityPtr(avails, 7*24*time.Hour)
+		item.Availability30d = availabilityPtr(avails, 30*24*time.Hour)
+
+		last := latestRounds[hexID]
+		item.Agents = agentSummaryFromResults(m, last, resultsByRound)
+		if last != nil {
+			sr := round2(last.SuccessRate)
+			rs := last.State
+			at := fmtTime(last.ScheduledAt)
+			item.LastSuccessRate = &sr
+			item.LastRoundState = &rs
+			item.LastRoundAt = &at
 			if m.Type == checkconfig.TypeDownload {
-				// 速度按监控配置的单位展示(存储与比较一律 KB/s)。
-				v["lastSpeedKbps"] = round2(last.AvgSpeedKbps())
-				v["lastSpeed"] = round2(checkconfig.FromKbps(last.AvgSpeedKbps(), m.SpeedUnit))
+				kbps := round2(last.AvgSpeedKbps())
+				spd := round2(checkconfig.FromKbps(last.AvgSpeedKbps(), m.SpeedUnit))
+				item.LastSpeedKbps = &kbps
+				item.LastSpeed = &spd
 			}
 			if last.LatencyCount > 0 {
-				v["latencyMs"] = round2(last.LatencySumMs / float64(last.LatencyCount))
+				item.LatencyMs = round2(last.LatencySumMs / float64(last.LatencyCount))
 			}
 		}
-		out = append(out, v)
+		out = append(out, item)
 	}
-	r.Response.WriteJsonExit(g.Map{"code": 0, "data": out})
+	body, err := json.Marshal(overviewResponse{Code: 0, Data: out})
+	if err != nil {
+		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "编码失败"})
+		return
+	}
+	writeJSONBytes(r, body)
 }
 
-// agentSummary 最近定稿轮里各指派节点的展示:ok/latency/错误,或离线缺样。
-// 顺序与缺样文案由 agentTiles 统一(实时推送共用同一个函数),这里只负责从结果表
-// (含晚到结果)取回传样本 —— 两处口径因此不会漂移。
-func (a *API) agentSummary(r *ghttp.Request, m *store.Monitor, last *store.Round) []webhub.AgentTile {
+// agentSummaryFromResults 最近定稿轮里各指派节点的展示:ok/latency/错误,或离线缺样。
+// 顺序与缺样文案由 agentTiles 统一(实时推送共用同一个函数),两处口径不会漂移。
+func agentSummaryFromResults(m *store.Monitor, last *store.Round, resultsByRound map[string][]*store.CheckResult) []webhub.AgentTile {
 	if last == nil {
 		return []webhub.AgentTile{}
 	}
-	results, _ := a.Store.FindResultsByRound(r.Context(), last.ID)
+	results := resultsByRound[last.ID.Hex()]
 	byAgent := make(map[string]webhub.AgentTile, len(results))
 	for _, res := range results {
 		byAgent[res.AgentID.Hex()] = webhub.AgentTile{
