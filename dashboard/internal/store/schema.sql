@@ -158,6 +158,10 @@ CREATE TABLE IF NOT EXISTS rounds (
 CREATE INDEX IF NOT EXISTS idx_rounds_monitor_scheduled ON rounds (monitor_id, scheduled_at DESC);
 CREATE INDEX IF NOT EXISTS idx_rounds_monitor_created ON rounds (monitor_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_rounds_closed_at ON rounds (closed_at);
+-- 保留期清理的单列索引:PruneOldRounds 只按 scheduled_at 过滤(不带 monitor_id),
+-- 上面两条复合索引都以 monitor_id 打头,优化器用不上 —— 没有这条时每批删除都要
+-- 全表扫描 rounds,而清理是启动路径上的同步调用,直接把启动拖成几分钟。
+CREATE INDEX IF NOT EXISTS idx_rounds_scheduled ON rounds (scheduled_at);
 
 CREATE TABLE IF NOT EXISTS results (
   id           TEXT PRIMARY KEY,
@@ -178,6 +182,11 @@ CREATE TABLE IF NOT EXISTS results (
 CREATE INDEX IF NOT EXISTS idx_results_round_agent ON results (round_id, agent_id);
 CREATE INDEX IF NOT EXISTS idx_results_monitor_created ON results (monitor_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_results_monitor_scheduled ON results (monitor_id, scheduled_at);
+-- 保留期清理的单列索引:PruneOldResults 只按 created_at 过滤(不带 monitor_id),
+-- 上面两条复合索引都以 monitor_id 打头,优化器用不上 —— 没有这条时每批删除都要
+-- 全表扫描 results(22M 行量级、数百 MB),而清理是启动路径上的同步调用,
+-- 直接表现为「已加载地域库」之后卡几分钟才起监听。
+CREATE INDEX IF NOT EXISTS idx_results_created ON results (created_at);
 
 CREATE TABLE IF NOT EXISTS hourly_stats (
   id             TEXT PRIMARY KEY,
@@ -233,6 +242,9 @@ CREATE TABLE IF NOT EXISTS monitor_state_changes (
 
 CREATE INDEX IF NOT EXISTS idx_state_changes_monitor_changed
   ON monitor_state_changes (monitor_id, changed_at DESC);
+-- 保留期清理的单列索引:PruneOldStateChanges 只按 changed_at 过滤(不带 monitor_id),
+-- 上面那条以 monitor_id 打头,用不上。表量级小,但同样不该退化成全表扫描。
+CREATE INDEX IF NOT EXISTS idx_state_changes_changed ON monitor_state_changes (changed_at);
 
 -- 通知投递记录:每次向渠道投递通知(webhook)都落一行,永久保留 —— 不受
 -- 「原始结果保留(天)」限制(retention.go 只清理结果/轮次/变动记录/小时聚合,
