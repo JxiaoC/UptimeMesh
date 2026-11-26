@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import MonitorDetailPanel from './MonitorDetailPanel.vue'
 import MonitorDetailTags from './MonitorDetailTags.vue'
-import MonitorFormDialog from './MonitorFormDialog.vue'
 import type { Agent } from './MonitorFormDialog.vue'
 import UmIcon from '../components/UmIcon.vue'
 import { closeMonitorDetail, detailMonitorId } from '../utils/monitorDetailDialog'
 import { http } from '../api/http'
+
+// 详情面板(含 ECharts)与编辑表单按需异步加载:首屏进入总览/列表页时不必解析和初始化它们。
+const MonitorDetailPanel = defineAsyncComponent(() => import('./MonitorDetailPanel.vue'))
+const MonitorFormDialog = defineAsyncComponent(() => import('./MonitorFormDialog.vue'))
 
 // 详情接口返回的行:这里只用到名称与标签那几项,取松散类型(与 MonitorDetailTags 一致)。
 type MonitorRow = Record<string, any>

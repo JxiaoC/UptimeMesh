@@ -60,6 +60,19 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
+// 单实例虚拟触发 tooltip:50 轮 × 多节点会产生数百至上千行 .agent-line,
+// 若每行挂一个 el-tooltip 会在打开详情弹窗瞬间实例化上千个 Popper/Teleport 导致明显卡顿。
+const tipTarget = ref<HTMLElement | null>(null)
+const tipContent = ref('')
+function showTip(el: EventTarget | null, text: string) {
+  if (!text) return
+  tipTarget.value = el as HTMLElement
+  tipContent.value = text
+}
+function hideTip() {
+  tipTarget.value = null
+}
+
 /**
  * durationOf 本行要显示的「报警持续时长」文本;不显示时返回空串。
  *
@@ -203,7 +216,7 @@ const popupItems = computed(() => {
          一列宽一点只影响"再滚一点",却换来每张恢复卡都能一行读完 —— 值。 -->
     <el-table-column v-if="showChange" :label="t('detail.columnChange')" width="224">
       <template #default="{ row }">
-        <div class="change-cell">
+        <div class="change-cell" @mouseleave="hideTip">
           <el-tag size="small" disable-transitions :type="row.toState === 'DOWN' ? 'danger' : 'success'">
             {{ row.fromState }} → {{ row.toState }}
           </el-tag>
@@ -212,11 +225,17 @@ const popupItems = computed(() => {
                "要挂多久"在报错那一刻谁也不知道,填个 0 秒反而是假信息。
                悬停提示说清这个数的起止点(判 DOWN → 恢复),否则"持续 5 分钟"到底
                从哪算起只能猜。 -->
-          <el-tooltip v-if="durationOf(row)" :content="t('common.alertDurationTip')" placement="top">
-            <el-tag size="small" type="info" effect="plain" disable-transitions class="duration-tag">
-              {{ t('common.durationTag', { duration: durationOf(row) }) }}
-            </el-tag>
-          </el-tooltip>
+          <el-tag
+            v-if="durationOf(row)"
+            size="small"
+            type="info"
+            effect="plain"
+            disable-transitions
+            class="duration-tag"
+            @mouseenter="showTip($event.currentTarget, t('common.alertDurationTip'))"
+          >
+            {{ t('common.durationTag', { duration: durationOf(row) }) }}
+          </el-tag>
         </div>
       </template>
     </el-table-column>
@@ -266,26 +285,34 @@ const popupItems = computed(() => {
           :class="{ 'agent-line--fail': l.kind === 'result' && !l.ok }"
           @click="openPopup(l)"
         >
-          <el-tooltip
-            v-if="agentRegion(l.agentId)"
-            :content="regionName(agentRegion(l.agentId))"
-            placement="top"
+          <el-tag
+            size="small"
+            disable-transitions
+            :type="lineTagType(l)"
+            class="agent-tag"
+            @mouseenter="agentRegion(l.agentId) ? showTip($event.currentTarget, regionName(agentRegion(l.agentId))) : undefined"
+            @mouseleave="hideTip"
           >
-            <el-tag size="small" disable-transitions :type="lineTagType(l)" class="agent-tag">
-              <span
-                v-if="flagClass(agentRegion(l.agentId))"
-                :class="flagClass(agentRegion(l.agentId))"
-                class="agent-flag"
-              />{{ agentName(l.agentId) }}
-            </el-tag>
-          </el-tooltip>
-          <el-tag v-else size="small" disable-transitions :type="lineTagType(l)" class="agent-tag">{{ agentName(l.agentId) }}</el-tag>
+            <span
+              v-if="flagClass(agentRegion(l.agentId))"
+              :class="flagClass(agentRegion(l.agentId))"
+              class="agent-flag"
+            />{{ agentName(l.agentId) }}
+          </el-tag>
           <span class="agent-sum">{{ lineSummary(l) }}</span>
           <el-tag v-if="l.late" size="small" disable-transitions type="warning" class="late-tag">{{ t('detail.late') }}</el-tag>
         </div>
       </template>
     </el-table-column>
   </el-table>
+  <el-tooltip
+    v-if="tipTarget !== null"
+    :visible="tipTarget !== null"
+    :virtual-ref="tipTarget"
+    virtual-triggering
+    placement="top"
+    :content="tipContent"
+  />
   <!-- 节点行详情弹窗:单行省略后「点击看全」的出口。append-to-body:这张表常嵌在
        详情弹窗(MonitorDetailDialog)里,不 teleport 会被父层定位/层叠裁剪。 -->
   <el-dialog

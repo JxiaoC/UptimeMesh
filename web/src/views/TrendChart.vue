@@ -1,8 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { LineChart, type LineSeriesOption } from 'echarts/charts'
+import {
+  GridComponent,
+  LegendComponent,
+  MarkLineComponent,
+  TooltipComponent,
+} from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import { flagClass, flagUrl } from '../utils/region'
+
+echarts.use([
+  LineChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  MarkLineComponent,
+  CanvasRenderer,
+])
 
 interface Bucket {
   bucket: string
@@ -172,7 +189,7 @@ function render() {
   // 速度口径下没有第二条主曲线:延时对"这个文件下得快不快"没有解释力,而
   // 「平均速度」这件事已经由主曲线承担(它就是全体样本的平均),再画一条同数据的线
   // 只会完全重合。可用率口径保留延时曲线 —— 它在那边是独立的右轴口径。
-  const secondSeries: echarts.SeriesOption[] = isSpeed ? [] : [{
+  const secondSeries: LineSeriesOption[] = isSpeed ? [] : [{
     name: LATENCY_NAME, type: 'line', yAxisIndex: 1, smooth: true, showSymbol,
     data: data.map((d) => d.avgLatencyMs), itemStyle: { color: '#2563eb' }, lineStyle: { width: 2 },
   }]
@@ -195,7 +212,7 @@ function render() {
   // (见 props.agents 的说明)。速度的展示单位换算在这里做,只有组件知道 speedUnit。
   const agentYAxis = isSpeed ? 0 : 1
 
-  const series: echarts.SeriesOption[] = [
+  const series: LineSeriesOption[] = [
     {
       name: PRIMARY_NAME, type: 'line', yAxisIndex: 0, smooth: true, showSymbol,
       data: primary, itemStyle: { color: '#10b981' },

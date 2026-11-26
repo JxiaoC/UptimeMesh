@@ -68,7 +68,7 @@ function onSelect(code: unknown) {
   color: var(--um-text-body);
   cursor: pointer;
   outline: none;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .locale-switch:hover {
   border-color: #cbd5e1;
@@ -76,10 +76,9 @@ function onSelect(code: unknown) {
   color: var(--el-color-primary);
 }
 .locale-switch.is-dark {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(15, 23, 42, 0.55);
   border-color: rgba(255, 255, 255, 0.16);
   color: #e2e8f0;
-  backdrop-filter: blur(8px);
 }
 .locale-switch.is-dark:hover {
   background: rgba(255, 255, 255, 0.15);

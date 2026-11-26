@@ -461,27 +461,23 @@ body,
   padding: 6px 12px;
 }
 
-/* Pulse Keyframe for Live Indicators */
+/* Compositor-only Pulse Keyframes (animate opacity only — zero main-thread paint) */
 @keyframes um-pulse-ring {
-  0% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.5);
-  }
-  70% {
-    box-shadow: 0 0 0 5px rgba(16, 185, 129, 0);
-  }
+  0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0);
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
   }
 }
 
 @keyframes um-pulse-danger {
-  0% {
-    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55);
-  }
-  70% {
-    box-shadow: 0 0 0 5px rgba(239, 68, 68, 0);
-  }
+  0%,
   100% {
-    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
   }
 }

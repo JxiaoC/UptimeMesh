@@ -1,29 +1,22 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { TOKEN_KEY } from '../api/http'
-import LoginView from '../views/LoginView.vue'
 import MainLayout from '../layouts/MainLayout.vue'
-import OverviewView from '../views/OverviewView.vue'
-import SettingsView from '../views/SettingsView.vue'
-import AgentsView from '../views/AgentsView.vue'
-import MonitorsView from '../views/MonitorsView.vue'
-import MonitorDetailView from '../views/MonitorDetailView.vue'
-import ChannelsView from '../views/ChannelsView.vue'
-import NotificationsView from '../views/NotificationsView.vue'
 
+// 路由级按需分包:避免首屏一次性加载并解析全部页面脚本与趋势图依赖。
 const routes = [
-  { path: '/login', name: 'login', component: LoginView },
+  { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
   {
     path: '/',
     component: MainLayout,
     children: [
-      { path: '', name: 'overview', component: OverviewView },
+      { path: '', name: 'overview', component: () => import('../views/OverviewView.vue') },
       // 票 11:设置
-      { path: 'monitors', name: 'monitors', component: MonitorsView },
-      { path: 'monitors/:id', name: 'monitorDetail', component: MonitorDetailView },
-      { path: 'agents', name: 'agents', component: AgentsView },
-      { path: 'channels', name: 'channels', component: ChannelsView },
-      { path: 'notifications', name: 'notifications', component: NotificationsView },
-      { path: 'settings', name: 'settings', component: SettingsView },
+      { path: 'monitors', name: 'monitors', component: () => import('../views/MonitorsView.vue') },
+      { path: 'monitors/:id', name: 'monitorDetail', component: () => import('../views/MonitorDetailView.vue') },
+      { path: 'agents', name: 'agents', component: () => import('../views/AgentsView.vue') },
+      { path: 'channels', name: 'channels', component: () => import('../views/ChannelsView.vue') },
+      { path: 'notifications', name: 'notifications', component: () => import('../views/NotificationsView.vue') },
+      { path: 'settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
     ],
   },
 ]
