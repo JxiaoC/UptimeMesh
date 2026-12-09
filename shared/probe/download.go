@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/uptimemesh/shared/checkconfig"
@@ -61,7 +63,13 @@ func runDownload(ctx context.Context, raw json.RawMessage, capture bool) (*downl
 	if cfg.Body != "" {
 		body = strings.NewReader(cfg.Body)
 	}
-	req, err := http.NewRequestWithContext(callCtx, method, cfg.URL, body)
+	var lastConnReused atomic.Bool
+	traceCtx := httptrace.WithClientTrace(callCtx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			lastConnReused.Store(info.Reused)
+		},
+	})
+	req, err := http.NewRequestWithContext(traceCtx, method, cfg.URL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -85,13 +93,24 @@ func runDownload(ctx context.Context, raw json.RawMessage, capture bool) (*downl
 		vhostName, connectAddr = vhost, dialAddr
 	}
 
-	transport, cached := transportFor(transportParams{
+	params := transportParams{
 		insecure: cfg.AllowInsecureTLS,
 		network:  checkconfig.Network(cfg.IPVersion, "tcp"),
 		vhost:    vhostName,
 		dialAddr: connectAddr,
-	})
-	// 缓存已满时拿到的是一次性实例:用完必须收掉空闲连接,否则退化回连接堆积。
+	}
+	certKey := certRefreshKey{params: params, host: strings.ToLower(req.URL.Host)}
+	forceFresh := capture || shouldForceFreshCert(certKey, time.Now())
+	var (
+		transport *http.Transport
+		cached    bool
+	)
+	if forceFresh {
+		transport = newFreshProbeTransport(params)
+	} else {
+		transport, cached = transportFor(params)
+	}
+	// 一次性实例(缓存已满 / 强制新鲜握手 / 测试按钮)用完必须收掉空闲连接,否则退化回连接堆积。
 	if !cached {
 		defer transport.CloseIdleConnections()
 	}
@@ -133,8 +152,11 @@ func runDownload(ctx context.Context, raw json.RawMessage, capture bool) (*downl
 		detail.FinalURL = resp.Request.URL.String()
 		detail.Redirects = redirects
 	}
-	certInfo := ExtractCertInfo(resp.TLS, "")
-	certNotAfter := certNotAfterUnix(resp)
+	connReused := lastConnReused.Load()
+	certInfo, certNotAfter := freshCertFromResponse(resp, connReused)
+	if !capture && resp.TLS != nil {
+		recordTLSCertSample(certKey, time.Now(), !connReused && !resp.TLS.DidResume)
+	}
 	// 非 2xx 不读正文:下载目标给的是错误页/鉴权页,读了也只是浪费带宽。
 	if !httpStatusOK(resp.StatusCode, nil) {
 		if detail != nil {

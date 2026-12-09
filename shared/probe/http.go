@@ -10,9 +10,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -112,7 +114,13 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 	if cfg.Body != "" {
 		body = strings.NewReader(cfg.Body)
 	}
-	req, err := http.NewRequestWithContext(callCtx, method, cfg.URL, body)
+	var lastConnReused atomic.Bool
+	traceCtx := httptrace.WithClientTrace(callCtx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			lastConnReused.Store(info.Reused)
+		},
+	})
+	req, err := http.NewRequestWithContext(traceCtx, method, cfg.URL, body)
 	if err != nil {
 		return nil, err
 	}
@@ -141,13 +149,24 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 		vhostName, connectAddr = vhost, dialAddr
 	}
 
-	transport, cached := transportFor(transportParams{
+	params := transportParams{
 		insecure: cfg.AllowInsecureTLS,
 		network:  checkconfig.Network(cfg.IPVersion, "tcp"),
 		vhost:    vhostName,
 		dialAddr: connectAddr,
-	})
-	// 缓存已满时拿到的是一次性实例:用完必须收掉空闲连接,否则退化回连接堆积。
+	}
+	certKey := certRefreshKey{params: params, host: strings.ToLower(req.URL.Host)}
+	forceFresh := capture || shouldForceFreshCert(certKey, time.Now())
+	var (
+		transport *http.Transport
+		cached    bool
+	)
+	if forceFresh {
+		transport = newFreshProbeTransport(params)
+	} else {
+		transport, cached = transportFor(params)
+	}
+	// 一次性实例(缓存已满 / 强制新鲜握手 / 测试按钮)用完必须收掉空闲连接,否则退化回连接堆积。
 	if !cached {
 		defer transport.CloseIdleConnections()
 	}
@@ -233,7 +252,11 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 		detail.BodyBytes = int64(len(raw2))
 		detail.BodyExcerpt, detail.BodyTruncated, detail.BodyNote = bodyExcerpt(raw2, resp.Header.Get("Content-Type"))
 	}
-	certInfo := ExtractCertInfo(resp.TLS, "")
+	connReused := lastConnReused.Load()
+	certInfo, certNotAfter := freshCertFromResponse(resp, connReused)
+	if !capture && resp.TLS != nil {
+		recordTLSCertSample(certKey, time.Now(), !connReused && !resp.TLS.DidResume)
+	}
 	return &httpRun{
 		Result: &protocol.ProbeResultPayload{
 			OK:             ok,
@@ -242,9 +265,10 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 			Error:          errMsg,
 			StartedAtUnix:  start.Unix(),
 			FinishedAtUnix: time.Now().Unix(),
-			// 证书到期时间(0 = 没观测到:明文 HTTP / TLS 失败 / 连接是复用的旧握手)。
-			// 取最终响应所属连接的叶子证书 —— 跟随重定向后就是"最终落在哪"那张。
-			CertNotAfterUnix: certNotAfterUnix(resp),
+			// 证书到期时间(0/nil = 本次无新鲜观测:明文 HTTP / TLS 失败 / keep-alive 复用连接 /
+			// TLS 会话恢复,Dashboard 据此保留既有证书状态,不会把已续期的新证书覆盖回旧值)。
+			// 取最终响应所属全新连接的叶子证书 —— 跟随重定向后就是"最终落在哪"那张。
+			CertNotAfterUnix: certNotAfter,
 			Cert:             certInfo,
 		},
 		Detail: detail,
@@ -299,6 +323,17 @@ func fallbackHTTPSCert(ctx context.Context, u *url.URL, ipVersion string, allowI
 		return nil
 	}
 	return info
+}
+
+// freshCertFromResponse 仅在本次响应来自"全新连接且完成完整 TLS 握手"时提取证书元数据。
+//   - connReused == true: keep-alive 复用了既有连接, resp.TLS 是最初建连时的旧快照;
+//   - resp.TLS.DidResume == true: TLS 会话恢复跳过了 Certificate 报文, PeerCertificates 来自旧会话缓存。
+// 以上两种情况均返回 (nil, 0) 作为「无本次证书观测」,Dashboard 据此保留现有状态而不会把新证书回滚成旧证书。
+func freshCertFromResponse(resp *http.Response, connReused bool) (*protocol.CertInfo, int64) {
+	if connReused || resp == nil || resp.TLS == nil || resp.TLS.DidResume {
+		return nil, 0
+	}
+	return ExtractCertInfo(resp.TLS, ""), certNotAfterUnix(resp)
 }
 
 // certNotAfterUnix 返回该响应所建连接上的 TLS 证书到期时间(Unix 秒);没有可用证书

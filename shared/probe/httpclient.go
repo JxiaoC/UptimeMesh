@@ -66,8 +66,10 @@ func transportFor(p transportParams) (t *http.Transport, cached bool) {
 // newProbeTransport 按参数构造一份 Transport。
 //
 // 参数口径与旧实现逐项对齐(除复用本身外不改任何行为):
-//   - TLSClientConfig 仍只带 InsecureSkipVerify;另外挂 ClientSessionCache 让 HTTPS
-//     在连接被关掉后也能用会话恢复跳过完整握手(旧实现每次新建 tls.Config,永远全握手);
+//   - TLSClientConfig 禁用 TLS 会话票据/会话恢复(SessionTicketsDisabled=true 且不设
+//     ClientSessionCache):TLS 会话恢复时服务端不重发 Certificate 报文,Go 会把旧会话里
+//     缓存的 PeerCertificates 原样填回 resp.TLS(TLS 1.3 下还会随 NewSessionTicket 把
+//     旧证书接力写回缓存),导致证书续期后定时探测长期上报旧到期时间;
 //   - ForceAttemptHTTP2 保持不开:旧实现显式设了 TLSClientConfig 而没开它,Go 因此
 //     不自动升 HTTP/2(net/http Issue 14275 的保守分支)。复用是这次的目标,
 //     是否上 h2 属于另一个行为变更,不夹带;
@@ -77,8 +79,8 @@ func newProbeTransport(p transportParams) *http.Transport {
 	t := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: p.insecure, // 监控配置语义:自签证书可选放行
-			// 同参数的所有探测共享一个会话缓存:HTTPS 目标重连时按 ticket 恢复会话。
-			ClientSessionCache: tls.NewLRUClientSessionCache(0), // 0 = 默认容量(64)
+			// 禁用 TLS 会话恢复,确保每次新 TCP 连接都执行完整 TLS 握手并观测到服务端当前证书。
+			SessionTicketsDisabled: true,
 		},
 		TLSHandshakeTimeout: 10 * time.Second,
 		// 空闲连接 30s 没被复用就关:监控周期普遍 ≥30s,跨轮复用本来就是顺带的好处,
@@ -103,4 +105,75 @@ func newProbeTransport(p transportParams) *http.Transport {
 		return dialer.DialContext(ctx, p.network, addr)
 	}
 	return t
+}
+
+// newFreshProbeTransport 构造一次性不复用连接的 Transport:
+//   - DisableKeepAlives=true 强制新建 TCP 连接并执行完整 TLS 握手,响应读完即关闭连接不残留;
+//   - 其余拨号与 TLS 参数完全复用 newProbeTransport,口径一致。
+// 调用方用完仍须 defer CloseIdleConnections() 兜底。
+func newFreshProbeTransport(p transportParams) *http.Transport {
+	t := newProbeTransport(p)
+	t.DisableKeepAlives = true
+	return t
+}
+
+// certRefreshKey 标识"同一组拨号参数 + 目标主机(含端口)"的新鲜证书采样节流键。
+type certRefreshKey struct {
+	params transportParams
+	host   string // 小写 req.URL.Host(已含 vhost 改写后的虚拟主机名)
+}
+
+// certRefreshInterval 是持续命中 keep-alive 复用的 HTTPS 目标定期旁路连接池做一次
+// 完整 TLS 握手的间隔:
+//   - 周期 > IdleConnTimeout(30s) 的监控每轮本就会新建连接,不会触发该旁路;
+//   - 周期 ≤ 30s(或同域名多监控高频复用长连接)时,复用轮跳过上报旧证书,每满该间隔
+//     强制新建连接采样一次,确保续期后的新证书能被自动发现。
+// 是变量而非常量:单测需要把它调小以验证定期刷新。
+var certRefreshInterval = 5 * time.Minute
+
+const maxCertRefreshEntries = 1024
+
+var (
+	certRefreshMu sync.Mutex
+	certLastFresh = map[certRefreshKey]time.Time{}
+)
+
+// shouldForceFreshCert 判断该目标是否需要旁路 keep-alive 池强制做一次完整 TLS 握手。
+// 仅对"曾经观测过 TLS"的目标生效(纯明文 HTTP 永远返回 false,不破坏其连接复用)。
+func shouldForceFreshCert(k certRefreshKey, now time.Time) bool {
+	certRefreshMu.Lock()
+	defer certRefreshMu.Unlock()
+	last, ok := certLastFresh[k]
+	if !ok {
+		return false
+	}
+	return last.IsZero() || now.Sub(last) >= certRefreshInterval
+}
+
+// recordTLSCertSample 记录本次 HTTPS 响应的证书新鲜度:
+//   - fresh=true(全新连接 + 非会话恢复):刷新最近新鲜采样时刻;
+//   - fresh=false(复用连接或会话恢复):若该键尚未登记,写入零值时刻让下一轮尽快补采一次。
+func recordTLSCertSample(k certRefreshKey, now time.Time, fresh bool) {
+	certRefreshMu.Lock()
+	defer certRefreshMu.Unlock()
+	if !fresh {
+		if _, exists := certLastFresh[k]; exists {
+			return
+		}
+	}
+	if len(certLastFresh) >= maxCertRefreshEntries {
+		for ek, et := range certLastFresh {
+			if et.IsZero() || now.Sub(et) >= certRefreshInterval {
+				delete(certLastFresh, ek)
+			}
+		}
+		if len(certLastFresh) >= maxCertRefreshEntries {
+			certLastFresh = map[certRefreshKey]time.Time{}
+		}
+	}
+	if fresh {
+		certLastFresh[k] = now
+	} else {
+		certLastFresh[k] = time.Time{}
+	}
 }
