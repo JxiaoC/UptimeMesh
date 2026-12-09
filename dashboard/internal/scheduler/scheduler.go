@@ -70,10 +70,18 @@ type Scheduler struct {
 	// 浏览器据此把一行插进总览的变动流水,不必再拉接口)。
 	OnRoundFinalized func(ctx context.Context, m *store.Monitor, agg Aggregation, ev *alert.Event, st *store.MonitorState)
 
-	// OnCertEvent 证书到期提醒状态翻转时回调(见 alert.ApplyCert)。与 OnRoundFinalized
-	// 分开而不是塞进 ev:证书与可用率是相互独立的两维,同一次定稿可能只有证书翻转、
-	// 也可能两者都翻(两个回调各发各的通知与推送)。
+	// OnCertEvent 证书到期提醒状态翻转/升级/重复/恢复时回调。
 	OnCertEvent func(ctx context.Context, m *store.Monitor, ev alert.CertEvent, st *store.MonitorState)
+
+	// OnDomainEvent 根域名到期提醒(按 eTLD+1 去重后)状态翻转/升级/重复/恢复时回调。
+	OnDomainEvent func(ctx context.Context, rootDomain string, relatedMonitors []*store.Monitor,
+		ev alert.DomainEvent, st *store.RootDomainState, channelIDs []string)
+
+	// domainLocks 按根域名加锁,保证同一根域名同一时刻只执行一次 RDAP/WHOIS 查询与告警推进。
+	// 严禁在持有 s.mu 时获取 domainLocks,也严禁在持有 domainLocks 时获取 s.mu。
+	domainLocks sync.Map // rootDomain(string) -> *sync.Mutex
+	// forceDomainCheck 记录被 Kick 的 domain 监控,下一次建轮跳过缓存直连节点查一次。
+	forceDomainCheck sync.Map // store.ID -> bool
 }
 
 // New 默认 1s tick;测试可缩短。
@@ -99,6 +107,8 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(s.tick)
 	defer ticker.Stop()
+	// 后台 1 分钟定时任务:① 附加/去重根域名到期检查;② 内存/DB 级证书与域名周期重复提醒评估。
+	go s.runExpiryLoop(ctx)
 	for {
 		select {
 		case <-ctx.Done():
@@ -180,7 +190,24 @@ func CheckPayload(m *store.Monitor) (json.RawMessage, error) {
 	case checkconfig.TypeTCP:
 		return json.Marshal(checkconfig.TCP{
 			Host: m.TargetHost, Port: m.Port, TimeoutSeconds: m.Timeout,
-			IPVersion: m.IPVersion,
+			IPVersion: m.IPVersion, CheckSSL: m.CertCheck, AllowInsecureTLS: m.AllowInsecureTLS,
+		})
+	case checkconfig.TypeSSL:
+		port := m.Port
+		if port <= 0 {
+			port = 443
+		}
+		return json.Marshal(checkconfig.SSL{
+			Host: m.TargetHost, Port: port, TimeoutSeconds: m.Timeout,
+			AllowInsecureTLS: m.AllowInsecureTLS, IPVersion: m.IPVersion,
+		})
+	case checkconfig.TypeDomain:
+		dom := m.RootDomain
+		if dom == "" {
+			dom = m.TargetHost
+		}
+		return json.Marshal(checkconfig.Domain{
+			Domain: dom, TimeoutSeconds: m.Timeout, IPVersion: m.IPVersion,
 		})
 	case checkconfig.TypeDownload:
 		// 下载速度监控:请求侧参数与 HTTP 相同,但不下发阈值(判定在 Dashboard 侧,
@@ -259,6 +286,7 @@ func (s *Scheduler) KickAll(monitorIDs []store.ID) {
 	defer s.mu.Unlock()
 	for _, id := range monitorIDs {
 		delete(s.monitors, id)
+		s.forceDomainCheck.Store(id, true)
 	}
 }
 
@@ -311,6 +339,11 @@ func planRound(slot monitorSlot, seen bool, now time.Time, period time.Duration,
 // planAt 是本轮的计划时间(整拍网格上的到期时刻,写进轮次与结果的分桶口径);
 // now 是此刻,只用来算截止时间 —— 节点侧的探测预算不该被 tick 抖动吃掉。
 func (s *Scheduler) createRound(ctx context.Context, m *store.Monitor, planAt, now time.Time) {
+	// 独立域名到期监控走单节点派发 + 根域名去重缓存 + 手动到期旁路逻辑。
+	if m.Type == checkconfig.TypeDomain {
+		s.createDomainRound(ctx, m, planAt, now)
+		return
+	}
 	check, err := CheckPayload(m)
 	if err != nil {
 		g.Log().Errorf(ctx, "监控 %s 探测配置序列化失败: %v", m.Name, err)
@@ -522,8 +555,8 @@ func (s *Scheduler) handleResult(ctx context.Context, agentID store.ID, p protoc
 		res.ScheduledAt = flight.Spec.ScheduledAt
 	}
 
-	if flight != nil && flight.AddResult(agentID.Hex(), p.OK, p.LatencyMs, p.SpeedKbps, p.Error,
-		p.CertNotAfterUnix) {
+	if flight != nil && flight.AddResultWithMeta(agentID.Hex(), p.OK, p.LatencyMs, p.SpeedKbps, p.Error,
+		p.CertNotAfterUnix, p.Cert, p.Domain) {
 		// 按时结果:入库后如果这轮所有节点都回来了,提前定稿。
 		if err := s.st.InsertResult(ctx, res); err != nil {
 			g.Log().Errorf(ctx, "结果入库失败: %v", err)
@@ -643,27 +676,53 @@ func (s *Scheduler) applyAlert(ctx context.Context, spec RoundSpec, agg Aggregat
 		cur.LastSuccessRate = agg.SuccessRate
 		cur.LastSpeedKbps = agg.AvgSpeedKbps()
 	}
-	// 证书到期提醒:与可用率是相互独立的一维,同一份状态里各存各的(见 alert.ApplyCert)。
-	// 只对"开启了证书监控的 http 监控"推进 —— 其余类型 agg.CertNotAfter 恒为零值,
-	// ApplyCert 会原样返回。有观测才更新 last_cert_not_after:一次 TLS 失败不该把上一次
-	// 观测到的到期时间抹成"未知"(那会让页面上的证书信息闪断)。
+	// 证书到期提醒:与可用率是相互独立的一维,支持 http / ssl / download / tcp。
+	// 记录完整证书元数据并走周期重复提醒 + 严重度升级状态机(alert.ApplyExpiryAlert)。
+	now := time.Now()
 	var certEv *alert.CertEvent
 	if m.CertCheck {
-		if !agg.CertNotAfter.IsZero() {
+		if agg.CertInfo != nil {
+			if agg.CertInfo.NotAfterUnix > 0 {
+				cur.LastCertNotAfter = time.Unix(agg.CertInfo.NotAfterUnix, 0).UTC()
+			}
+			if agg.CertInfo.NotBeforeUnix > 0 {
+				cur.CertNotBefore = time.Unix(agg.CertInfo.NotBeforeUnix, 0).UTC()
+			}
+			if agg.CertInfo.Issuer != "" {
+				cur.CertIssuer = agg.CertInfo.Issuer
+			}
+			if agg.CertInfo.Subject != "" {
+				cur.CertSubject = agg.CertInfo.Subject
+			}
+			if len(agg.CertInfo.SANs) > 0 {
+				cur.CertSANs = append([]string{}, agg.CertInfo.SANs...)
+			}
+			if agg.CertInfo.TLSVersion != "" {
+				cur.CertTLSVersion = agg.CertInfo.TLSVersion
+			}
+			cur.CertError = agg.CertInfo.VerifyError
+			cur.CertCheckedAt = now
+		} else if !agg.CertNotAfter.IsZero() {
+			// 兼容旧版仅回传 CertNotAfterUnix 的 Agent:更新到期时间并清空旧校验错误,不抹除已有元数据。
 			cur.LastCertNotAfter = agg.CertNotAfter
+			cur.CertError = ""
+			cur.CertCheckedAt = now
 		}
-		if newState, cev := alert.ApplyCert(cur.CertState, cur.LastCertNotAfter,
-			time.Now(), m.CertExpiryDays); cev != nil || newState != cur.CertState {
-			cur.CertState = newState
-			certEv = cev
-		}
-	} else if cur.CertState != "" || !cur.LastCertNotAfter.IsZero() {
-		// 证书监控被关掉(或类型改成非 http):清掉残留状态,免得旧的 EXPIRING 一直挂在页面上。
-		cur.CertState, cur.LastCertNotAfter = "", time.Time{}
+		alertOnError := m.Type == checkconfig.TypeSSL || m.Type == checkconfig.TypeTCP ||
+			(m.Type == checkconfig.TypeHTTP && cur.CertError != "")
+		certEv = evalCertStateOnMonitor(m, cur, now, alertOnError)
+	} else if cur.CertState != "" || !cur.LastCertNotAfter.IsZero() || cur.CertAlerting || cur.CertIssuer != "" {
+		// 证书监控被关掉:清掉残留状态与元数据,免得旧的提醒一直挂在页面上。
+		clearMonitorCertState(cur)
 	}
 	if err := s.st.PutMonitorState(ctx, cur); err != nil {
 		g.Log().Errorf(ctx, "写监控状态失败: %v", err)
 		return
+	}
+	// 独立域名监控回传的根域名快照落入 root_domains 并推进去重告警状态机。
+	if m.Type == checkconfig.TypeDomain && agg.DomainInfo != nil && m.RootDomain != "" {
+		s.saveDomainProbeSnapshot(ctx, m.RootDomain, agg.DomainInfo, agg.DomainAgentID, now)
+		s.evaluateRootDomain(ctx, m.RootDomain, now)
 	}
 	// 真翻转才留痕:详情页的「最近状态变动记录」只认这些行。写在回调之前,
 	// 保证浏览器收到翻转推送后立刻刷新时这条记录已经可查(见 spec 第 1 节)。

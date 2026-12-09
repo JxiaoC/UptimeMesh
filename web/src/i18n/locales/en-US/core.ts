@@ -71,6 +71,8 @@ const core: typeof zhCore = {
     tcp: 'TCP port',
     push: 'Push',
     download: 'Download speed',
+    ssl: 'SSL cert',
+    domain: 'Domain expiry',
   },
   status: {
     UP: 'UP',

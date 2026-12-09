@@ -10,6 +10,7 @@ import (
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 
+	"github.com/uptimemesh/dashboard/internal/alert"
 	"github.com/uptimemesh/dashboard/internal/store"
 	"github.com/uptimemesh/dashboard/internal/webhub"
 	"github.com/uptimemesh/shared/checkconfig"
@@ -176,28 +177,51 @@ type overviewResponse struct {
 	Data []overviewItem `json:"data"`
 }
 
+type overviewCertSummary struct {
+	State         string `json:"state"`
+	NotAfter      string `json:"notAfter,omitempty"`
+	DaysLeft      int    `json:"daysLeft"`
+	Issuer        string `json:"issuer,omitempty"`
+	ThresholdDays int    `json:"thresholdDays,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+type overviewDomainSummary struct {
+	RootDomain    string `json:"rootDomain"`
+	State         string `json:"state"`
+	ExpireAt      string `json:"expireAt,omitempty"`
+	DaysLeft      int    `json:"daysLeft"`
+	Registrar     string `json:"registrar,omitempty"`
+	Source        string `json:"source,omitempty"`
+	ManualExpire  bool   `json:"manualExpire,omitempty"`
+	ThresholdDays int    `json:"thresholdDays,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
 type overviewItem struct {
-	ID              string             `json:"id"`
-	Name            string             `json:"name"`
-	Type            string             `json:"type"`
-	Group           string             `json:"group"`
-	Enabled         bool               `json:"enabled"`
-	URL             string             `json:"url"`
-	Period          int                `json:"period"`
-	Threshold       float64            `json:"threshold"`
-	SpeedUnit       *string            `json:"speedUnit,omitempty"`
-	ThresholdValue  *float64           `json:"thresholdValue,omitempty"`
-	DisplayState    string             `json:"displayState"`
-	LatencyMs       float64            `json:"latencyMs"`
-	Availability24h *float64           `json:"availability24h"`
-	Availability7d  *float64           `json:"availability7d"`
-	Availability30d *float64           `json:"availability30d"`
-	LastSuccessRate *float64           `json:"lastSuccessRate,omitempty"`
-	LastRoundState  *string            `json:"lastRoundState,omitempty"`
-	LastRoundAt     *string            `json:"lastRoundAt,omitempty"`
-	LastSpeedKbps   *float64           `json:"lastSpeedKbps,omitempty"`
-	LastSpeed       *float64           `json:"lastSpeed,omitempty"`
-	Agents          []webhub.AgentTile `json:"agents"`
+	ID              string                 `json:"id"`
+	Name            string                 `json:"name"`
+	Type            string                 `json:"type"`
+	Group           string                 `json:"group"`
+	Enabled         bool                   `json:"enabled"`
+	URL             string                 `json:"url"`
+	Period          int                    `json:"period"`
+	Threshold       float64                `json:"threshold"`
+	SpeedUnit       *string                `json:"speedUnit,omitempty"`
+	ThresholdValue  *float64               `json:"thresholdValue,omitempty"`
+	DisplayState    string                 `json:"displayState"`
+	LatencyMs       float64                `json:"latencyMs"`
+	Availability24h *float64               `json:"availability24h"`
+	Availability7d  *float64               `json:"availability7d"`
+	Availability30d *float64               `json:"availability30d"`
+	LastSuccessRate *float64               `json:"lastSuccessRate,omitempty"`
+	LastRoundState  *string                `json:"lastRoundState,omitempty"`
+	LastRoundAt     *string                `json:"lastRoundAt,omitempty"`
+	LastSpeedKbps   *float64               `json:"lastSpeedKbps,omitempty"`
+	LastSpeed       *float64               `json:"lastSpeed,omitempty"`
+	Cert            *overviewCertSummary   `json:"cert,omitempty"`
+	Domain          *overviewDomainSummary `json:"domain,omitempty"`
+	Agents          []webhub.AgentTile     `json:"agents"`
 }
 
 // overview 每监控:展示状态、最近轮、24h/7d/30d 可用率、各节点最新结果。
@@ -220,13 +244,19 @@ func (a *API) overview(r *ghttp.Request) {
 	// 只取启用中监控的状态、最近轮、可用率与节点明细:暂停的监控直接给 PAUSED。
 	enabledHex := make([]string, 0, len(monitors))
 	enabledIDs := make([]store.ID, 0, len(monitors))
+	rootNames := make([]string, 0)
 	for _, m := range monitors {
 		if m.Enabled {
 			enabledHex = append(enabledHex, m.ID.Hex())
 			enabledIDs = append(enabledIDs, m.ID)
+			if (m.DomainCheck || m.Type == checkconfig.TypeDomain) && m.RootDomain != "" {
+				rootNames = append(rootNames, m.RootDomain)
+			}
 		}
 	}
 	states := a.Store.GetMonitorStatesByIDs(ctx, enabledHex)
+	rootDomains, _ := a.Store.GetRootDomainsByNames(ctx, rootNames)
+	now := time.Now()
 	latestRounds, _ := a.Store.FindLatestClosedByMonitors(ctx, enabledIDs)
 	availsByMonitor, _ := a.Store.AvailabilitiesByMonitors(ctx, enabledIDs, overviewAvailabilityWindows...)
 
@@ -262,6 +292,44 @@ func (a *API) overview(r *ghttp.Request) {
 		if !m.Enabled {
 			out = append(out, item)
 			continue
+		}
+		if st := states[hexID]; m.CertCheck && st != nil && (st.CertState != "" || !st.LastCertNotAfter.IsZero() || st.CertError != "") {
+			certThreshold := m.CertExpiryDays
+			if certThreshold <= 0 {
+				certThreshold = store.DefaultCertExpiryDays
+			}
+			cState, cDays := alert.ClassifyCertStatus(st.LastCertNotAfter, st.CertError, now, certThreshold, m.Type == checkconfig.TypeSSL)
+			if cState == "" {
+				cState = st.CertState
+			}
+			item.Cert = &overviewCertSummary{
+				State:         cState,
+				NotAfter:      fmtTime(st.LastCertNotAfter),
+				DaysLeft:      cDays,
+				Issuer:        st.CertIssuer,
+				ThresholdDays: certThreshold,
+				Error:         st.CertError,
+			}
+		}
+		if (m.DomainCheck || m.Type == checkconfig.TypeDomain) && m.RootDomain != "" {
+			if rd := rootDomains[m.RootDomain]; rd != nil {
+				threshold := m.DomainExpiryDays
+				if threshold <= 0 {
+					threshold = store.DefaultDomainExpiryDays
+				}
+				dState, dDays := alert.ClassifyDomainStatus(rd.ExpireAt, rd.Error, now, threshold)
+				item.Domain = &overviewDomainSummary{
+					RootDomain:    m.RootDomain,
+					State:         dState,
+					ExpireAt:      fmtTime(rd.ExpireAt),
+					DaysLeft:      dDays,
+					Registrar:     rd.Registrar,
+					Source:        rd.Source,
+					ManualExpire:  rd.ManualExpire,
+					ThresholdDays: threshold,
+					Error:         rd.Error,
+				}
+			}
 		}
 		avails := availsByMonitor[hexID]
 		item.Availability24h = availabilityPtr(avails, 24*time.Hour)
@@ -403,6 +471,16 @@ func urlOf(m *store.Monitor) string {
 		return m.URL
 	case "tcp":
 		return net.JoinHostPort(m.TargetHost, strconv.Itoa(m.Port))
+	case "ssl":
+		if m.Port > 0 && m.Port != 443 {
+			return net.JoinHostPort(m.TargetHost, strconv.Itoa(m.Port))
+		}
+		return m.TargetHost
+	case "domain":
+		if m.RootDomain != "" {
+			return m.RootDomain
+		}
+		return m.TargetHost
 	case "push":
 		return ""
 	}

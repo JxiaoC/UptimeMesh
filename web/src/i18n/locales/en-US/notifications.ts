@@ -32,6 +32,8 @@ const enNotifications: typeof notifications = {
       AGENT_UP: 'Agent Back Online',
       CERT_EXPIRING: 'Certificate Expiring',
       CERT_RENEWED: 'Certificate Renewed',
+      DOMAIN_EXPIRING: 'Domain Expiring',
+      DOMAIN_RENEWED: 'Domain Renewed',
     },
     attemptsN: '{n} attempts in total',
     filterMonitor: 'Filter by monitor',

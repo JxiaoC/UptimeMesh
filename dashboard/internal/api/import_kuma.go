@@ -187,12 +187,19 @@ func dedupeKeyOf(m *store.Monitor) string {
 	return kuma.DedupeKeyOf(m.Type, rawTargetOf(m), m.Port, m.Name)
 }
 
-// rawTargetOf 判重用的"裸目标":http 是 URL,ping/tcp 是主机名,push 为空。
+// rawTargetOf 判重用的"裸目标":http/download 是 URL,ping/tcp/ssl 是主机名,domain 是根域名,push 为空。
 func rawTargetOf(m *store.Monitor) string {
-	if m.Type == kuma.MeshTypeHTTP {
+	switch m.Type {
+	case kuma.MeshTypeHTTP, "download":
 		return m.URL
+	case "domain":
+		if m.RootDomain != "" {
+			return m.RootDomain
+		}
+		return m.TargetHost
+	default:
+		return m.TargetHost
 	}
-	return m.TargetHost
 }
 
 // kumaImportPreview 只读预览:返回监控清单、可导入/已存在/不支持的数量,不写库。

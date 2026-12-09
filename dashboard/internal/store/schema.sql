@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS settings (
   -- 节点掉线推送的延迟确认秒数:掉线后等待这么久仍未上线才发 AGENT_DOWN(0 = 立即)。
   -- 上限 3600,由 API 层校验;默认 60 秒可过滤掉秒级网络闪断的误报。
   agent_offline_notify_seconds INTEGER NOT NULL DEFAULT 60,
+  -- 域名到期检查周期(小时,默认 12,范围 1~168):根域名去重后的 RDAP/WHOIS 刷新间隔。
+  domain_check_interval_hours  INTEGER NOT NULL DEFAULT 12,
   notify_templates      TEXT,
   created_at            INTEGER NOT NULL DEFAULT 0,
   updated_at            INTEGER NOT NULL DEFAULT 0
@@ -99,10 +101,18 @@ CREATE TABLE IF NOT EXISTS monitors (
   expect_contains      TEXT,
   expect_not_contains  TEXT,
   allow_insecure_tls   INTEGER NOT NULL DEFAULT 0,
-  -- 证书到期监控(仅 HTTP(S) 类型生效):cert_check=1 时,目标证书剩余有效期低于
-  -- cert_expiry_days 天即告警(默认勾选、默认 7 天;其余类型由 API 归一化为 0)。
+  -- 证书到期监控(http / ssl / download / tcp 生效):cert_check=1 时,目标证书剩余有效期
+  -- 低于 cert_expiry_days 天即告警(默认 7 天),异常持续期间每隔 cert_repeat_hours 小时重发。
   cert_check           INTEGER NOT NULL DEFAULT 1,
   cert_expiry_days     INTEGER NOT NULL DEFAULT 7,
+  cert_repeat_hours    INTEGER NOT NULL DEFAULT 24,
+  -- 域名到期监控(domain 类型强制开启;http / download / tcp / ping / ssl 可选附加)。
+  domain_check            INTEGER NOT NULL DEFAULT 0,
+  domain_expiry_days      INTEGER NOT NULL DEFAULT 30,
+  domain_repeat_hours     INTEGER NOT NULL DEFAULT 24,
+  root_domain             TEXT NOT NULL DEFAULT '',
+  domain_manual_expire    INTEGER NOT NULL DEFAULT 0,
+  domain_manual_expire_at INTEGER NOT NULL DEFAULT 0,
   invert_mode          INTEGER NOT NULL DEFAULT 0,
   -- ip_version 是探测使用的 IP 协议族:'' / 'auto' = 系统默认,'ipv4' / 'ipv6' = 强制该族。
   -- 只作用于节点到目标那一段,与节点↔Dashboard 的长连接无关。
@@ -214,12 +224,24 @@ CREATE TABLE IF NOT EXISTS monitor_states (
   last_success_rate REAL NOT NULL DEFAULT 0,
   -- 最近一轮的平均下载速度(KB/s,仅下载速度监控;其余类型为 0)。
   last_speed_kbps   REAL NOT NULL DEFAULT 0,
-  -- 证书到期提醒状态机(仅 HTTP(S) 且开启证书监控):'' = 尚无观测/不适用,
-  -- OK = 剩余天数不低于阈值,EXPIRING = 已低于阈值(告警中)。与 alert_state 相互独立。
-  cert_state        TEXT NOT NULL DEFAULT '',
-  -- 最近一次观测到的证书到期时间(Unix 秒;0 = 无观测:明文 HTTP / TLS 失败)。
+  -- 证书到期提醒状态机(http / ssl / download / tcp 开启证书监控时生效):
+  -- '' = 尚无观测/不适用,OK = 正常,EXPIRING = 即将到期,EXPIRED = 已过期,ERROR = 校验失败。
+  cert_state          TEXT NOT NULL DEFAULT '',
+  -- 最近一次观测到的证书到期时间(Unix 秒;0 = 无观测)。
   last_cert_not_after INTEGER NOT NULL DEFAULT 0,
-  updated_at        INTEGER NOT NULL DEFAULT 0
+  cert_not_before     INTEGER NOT NULL DEFAULT 0,
+  cert_issuer         TEXT NOT NULL DEFAULT '',
+  cert_subject        TEXT NOT NULL DEFAULT '',
+  cert_sans           TEXT NOT NULL DEFAULT '[]',
+  cert_tls_version    TEXT NOT NULL DEFAULT '',
+  cert_error          TEXT NOT NULL DEFAULT '',
+  cert_checked_at     INTEGER NOT NULL DEFAULT 0,
+  cert_alerting       INTEGER NOT NULL DEFAULT 0,
+  cert_last_severity  TEXT NOT NULL DEFAULT '',
+  cert_alert_count    INTEGER NOT NULL DEFAULT 0,
+  cert_first_alert_at INTEGER NOT NULL DEFAULT 0,
+  cert_last_alert_at  INTEGER NOT NULL DEFAULT 0,
+  updated_at          INTEGER NOT NULL DEFAULT 0
 );
 
 -- 告警状态变动记录:只在 UP↔DOWN 真的翻转时写一条(连续破线期间不写)。
@@ -271,3 +293,29 @@ CREATE TABLE IF NOT EXISTS notification_logs (
 CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notification_logs_monitor ON notification_logs (monitor_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notification_logs_channel ON notification_logs (channel_id, created_at DESC);
+
+-- 根域名到期快照与去重告警状态(按 eTLD+1 根域名去重,避免多个子域名重复打 RDAP/WHOIS 与重复告警)。
+CREATE TABLE IF NOT EXISTS root_domains (
+  root_domain          TEXT PRIMARY KEY,
+  registrar            TEXT NOT NULL DEFAULT '',
+  created_at_ts        INTEGER NOT NULL DEFAULT 0,
+  expire_at            INTEGER NOT NULL DEFAULT 0,
+  source               TEXT NOT NULL DEFAULT '',
+  manual_expire        INTEGER NOT NULL DEFAULT 0,
+  error                TEXT NOT NULL DEFAULT '',
+  checked_at           INTEGER NOT NULL DEFAULT 0,
+  checked_by_agent     TEXT NOT NULL DEFAULT '',
+  alerting             INTEGER NOT NULL DEFAULT 0,
+  last_severity        TEXT NOT NULL DEFAULT '',
+  alert_count          INTEGER NOT NULL DEFAULT 0,
+  first_alert_at       INTEGER NOT NULL DEFAULT 0,
+  last_alert_at        INTEGER NOT NULL DEFAULT 0,
+  notified_channel_ids TEXT NOT NULL DEFAULT '[]',
+  updated_at           INTEGER NOT NULL DEFAULT 0
+);
+
+-- 一次性数据迁移记录(保证只回填一次,不覆盖用户后续手动修改)。
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  name       TEXT PRIMARY KEY,
+  applied_at INTEGER NOT NULL
+);

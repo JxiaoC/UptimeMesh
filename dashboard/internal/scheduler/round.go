@@ -111,6 +111,9 @@ type sample struct {
 	errText string
 	// certNotAfterUnix 是本次探测观测到的证书到期时间(Unix 秒,HTTP(S) 才有;0 = 无观测)。
 	certNotAfterUnix int64
+	// certInfo / domainInfo 是完整证书与根域名元数据(新版本 Agent 上报)。
+	certInfo   *protocol.CertInfo
+	domainInfo *protocol.DomainInfo
 }
 
 func NewRound(spec RoundSpec) *InFlightRound {
@@ -176,6 +179,12 @@ func (r *InFlightRound) UndispatchedAgents() []string {
 // certNotAfterUnix 是本次观测到的证书到期时间(0 = 无观测,HTTP(S) 才有)。
 func (r *InFlightRound) AddResult(agentID string, ok bool, latencyMs, speedKbps float64,
 	errText string, certNotAfterUnix int64) bool {
+	return r.AddResultWithMeta(agentID, ok, latencyMs, speedKbps, errText, certNotAfterUnix, nil, nil)
+}
+
+// AddResultWithMeta 在 AddResult 基础上附带完整 SSL 证书与根域名元数据。
+func (r *InFlightRound) AddResultWithMeta(agentID string, ok bool, latencyMs, speedKbps float64,
+	errText string, certNotAfterUnix int64, cert *protocol.CertInfo, domain *protocol.DomainInfo) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
@@ -184,8 +193,14 @@ func (r *InFlightRound) AddResult(agentID string, ok bool, latencyMs, speedKbps 
 	if _, dup := r.results[agentID]; dup {
 		return true // 同一节点同一轮只认第一份
 	}
-	r.results[agentID] = sample{ok: ok, latencyMs: latencyMs, speedKbps: speedKbps,
-		errText: errText, certNotAfterUnix: certNotAfterUnix}
+	if certNotAfterUnix == 0 && cert != nil && cert.NotAfterUnix > 0 {
+		certNotAfterUnix = cert.NotAfterUnix
+	}
+	r.results[agentID] = sample{
+		ok: ok, latencyMs: latencyMs, speedKbps: speedKbps,
+		errText: errText, certNotAfterUnix: certNotAfterUnix,
+		certInfo: cert, domainInfo: domain,
+	}
 	// 唤醒正在等这个节点的串行下发方(通道只关一次,关完即摘掉)。
 	if ch, waiting := r.waiters[agentID]; waiting {
 		close(ch)
@@ -306,6 +321,12 @@ type Aggregation struct {
 	// 明文 HTTP / 全部 TLS 失败 / 节点版本过旧不采集)。跨节点取最早是安全侧:
 	// 同一域名在不同出口看到同一张证书时结果不变,万一不同(多边缘/地理 DNS)也先提醒最紧迫的。
 	CertNotAfter time.Time
+	// CertInfo 是本轮汇总后的完整 SSL 证书元数据(取最早到期样本,同时保留任一节点上报的 VerifyError)。
+	CertInfo *protocol.CertInfo
+	// DomainInfo 是本轮汇总后的根域名到期查询元数据(独立 domain 监控)。
+	DomainInfo *protocol.DomainInfo
+	// DomainAgentID 是执行本次 domain 探测的节点 ID。
+	DomainAgentID string
 }
 
 // AgentSample 本轮某指派节点回传样本的展示视图(总览卡片「节点明细」用)。
@@ -349,11 +370,31 @@ func aggregate(spec RoundSpec, results map[string]sample, dead, undispatched map
 			if eff {
 				agg.Success++
 			}
-			// 证书观测:取本轮各节点里最早的到期时间(仅 http 会带值,0 = 无观测)。
+			// 证书观测:取本轮各节点里最早的到期时间,并汇总完整 CertInfo 与校验错误。
 			if s.certNotAfterUnix > 0 {
 				t := time.Unix(s.certNotAfterUnix, 0).UTC()
 				if agg.CertNotAfter.IsZero() || t.Before(agg.CertNotAfter) {
 					agg.CertNotAfter = t
+					if s.certInfo != nil {
+						cp := *s.certInfo
+						agg.CertInfo = &cp
+					}
+				}
+			}
+			if s.certInfo != nil {
+				if agg.CertInfo == nil {
+					cp := *s.certInfo
+					agg.CertInfo = &cp
+				} else if agg.CertInfo.VerifyError == "" && s.certInfo.VerifyError != "" {
+					agg.CertInfo.VerifyError = s.certInfo.VerifyError
+				}
+			}
+			// 域名观测:优先采用带 ExpireAtUnix 的成功结果,否则保留带错误信息的快照。
+			if s.domainInfo != nil {
+				if agg.DomainInfo == nil || (agg.DomainInfo.ExpireAtUnix == 0 && s.domainInfo.ExpireAtUnix > 0) {
+					cp := *s.domainInfo
+					agg.DomainInfo = &cp
+					agg.DomainAgentID = id
 				}
 			}
 			// 推送用的展示视图与聚合同一份样本:OK 也是折算后的有效判定。

@@ -54,6 +54,11 @@ export default {
       help: '节点掉线后等待多少秒仍未上线才发送离线推送,可设 0~{max} 秒(0 = 立即发送)。延迟可以过滤掉秒级网络闪断的误报,默认 60 秒;保存后立即生效。恢复上线时的通知不受此延迟影响。',
       saved: '已保存,节点掉线推送将按新的延迟确认',
     },
+    domainCheckInterval: {
+      label: '域名到期检查周期(小时)',
+      help: '根域名去重后的 RDAP/WHOIS 自动刷新间隔,可设 {min}~{max} 小时,默认 12 小时。多个子域名监控共用一次查询,避免触发注册局限流。',
+      saved: '已保存,域名到期检查将按新周期执行',
+    },
     grace: {
       label: '轮次收集宽限期',
       value: '{seconds} 秒(轮次定稿 = 探测超时 + 宽限期)',
@@ -94,10 +99,25 @@ export default {
         agents: '- 华东-1: 失败(状态码 502)\n- 华北-2: 正常(18 ms)',
         // {{duration}} 的预览示例:仅恢复(UP)事件有值,发送时按实际秒数折算。
         duration: '5 分 30 秒',
-        // 证书事件预览示例({{certDays}} / {{certNotAfter}} / {{certThreshold}})。
+        // 证书事件预览示例({{certDays}} / {{certNotAfter}} / {{certThreshold}} 等)。
         certDays: '3',
         certNotAfter: '2026-10-16 10:00:00',
+        certNotBefore: '2026-07-18 10:00:00',
         certThreshold: '7',
+        certStatus: '即将到期',
+        certIssuer: 'Let\'s Encrypt',
+        certSubject: 'example.com',
+        certTlsVersion: 'TLS 1.3',
+        alertCount: '1',
+        repeatHours: '24',
+        rootDomain: 'example.com',
+        domainStatus: '即将到期',
+        domainDays: '15',
+        domainExpireAt: '2026-10-28 00:00:00',
+        domainThreshold: '30',
+        domainRegistrar: 'Cloudflare, Inc.',
+        domainSource: 'RDAP',
+        relatedMonitors: '官网首页, API 服务',
         // 节点事件的示例节点名({{agentName}}:预览 AGENT_DOWN/AGENT_UP 与证书事件时用)。
         agentName: '北京-节点-01',
       },
@@ -110,6 +130,8 @@ export default {
       AGENT_UP: '节点恢复(AGENT_UP)',
       CERT_EXPIRING: '证书到期(CERT_EXPIRING)',
       CERT_RENEWED: '证书恢复(CERT_RENEWED)',
+      DOMAIN_EXPIRING: '域名到期(DOMAIN_EXPIRING)',
+      DOMAIN_RENEWED: '域名恢复(DOMAIN_RENEWED)',
     },
     db: {
       // 按需加载:进入设置页不自动统计(后端要逐表 COUNT(*)),点「查看占用」才请求。

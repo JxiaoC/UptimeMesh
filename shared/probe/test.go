@@ -36,6 +36,7 @@ func ExecuteTest(ctx context.Context, monitorType string, check json.RawMessage)
 			// 证书到期时间随测试结果回传:弹窗里当场就能看到"这张证书还有几天到期",
 			// 不必等一轮真实探测(0 = 无观测,明文 HTTP 或 TLS 握手失败)。
 			CertNotAfterUnix: run.Result.CertNotAfterUnix,
+			Cert:             run.Result.Cert,
 			Detail:           run.Detail,
 		}
 	}
@@ -49,26 +50,31 @@ func ExecuteTest(ctx context.Context, monitorType string, check json.RawMessage)
 			}}
 		}
 		return &protocol.ProbeTestResultPayload{
-			OK:         run.Result.OK,
-			LatencyMs:  run.Result.LatencyMs,
-			HTTPStatus: run.Result.HTTPStatus,
-			Error:      run.Result.Error,
-			SpeedKbps:  run.Result.SpeedKbps,
-			Bytes:      run.Result.Bytes,
-			Detail:     run.Detail,
+			OK:               run.Result.OK,
+			LatencyMs:        run.Result.LatencyMs,
+			HTTPStatus:       run.Result.HTTPStatus,
+			Error:            run.Result.Error,
+			SpeedKbps:        run.Result.SpeedKbps,
+			Bytes:            run.Result.Bytes,
+			CertNotAfterUnix: run.Result.CertNotAfterUnix,
+			Cert:             run.Result.Cert,
+			Detail:           run.Detail,
 		}
 	}
-	// ping / tcp 没有"响应内容"可言:能拿到的就是耗时与失败原因(连通性结论)。
+	// ping / tcp / ssl / domain:统一走注册执行器并透传证书/域名元数据。
 	res := Execute(ctx, &protocol.ProbeTaskPayload{MonitorType: monitorType, Check: check})
 	if res == nil {
 		return &protocol.ProbeTestResultPayload{OK: false, Error: "探测执行器返回空结果"}
 	}
 	return &protocol.ProbeTestResultPayload{
-		OK:         res.OK,
-		LatencyMs:  res.LatencyMs,
-		HTTPStatus: res.HTTPStatus,
-		Error:      res.Error,
-		Detail:     &protocol.ProbeTestDetail{Target: targetOf(monitorType, check)},
+		OK:               res.OK,
+		LatencyMs:        res.LatencyMs,
+		HTTPStatus:       res.HTTPStatus,
+		Error:            res.Error,
+		CertNotAfterUnix: res.CertNotAfterUnix,
+		Cert:             res.Cert,
+		Domain:           res.Domain,
+		Detail:           &protocol.ProbeTestDetail{Target: targetOf(monitorType, check)},
 	}
 }
 
@@ -86,6 +92,20 @@ func targetOf(monitorType string, check json.RawMessage) string {
 		if json.Unmarshal(check, &cfg) == nil {
 			return net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 		}
+	case checkconfig.TypeSSL:
+		var cfg checkconfig.SSL
+		if json.Unmarshal(check, &cfg) == nil {
+			p := cfg.Port
+			if p <= 0 {
+				p = 443
+			}
+			return net.JoinHostPort(cfg.Host, strconv.Itoa(p))
+		}
+	case checkconfig.TypeDomain:
+		var cfg checkconfig.Domain
+		if json.Unmarshal(check, &cfg) == nil {
+			return cfg.Domain
+		}
 	}
 	return ""
 }
@@ -94,7 +114,8 @@ func targetOf(monitorType string, check json.RawMessage) string {
 // 免得下发一个节点侧根本没有注册的类型、回一句难懂的错误。
 func ValidateTestType(monitorType string) error {
 	switch monitorType {
-	case checkconfig.TypeHTTP, checkconfig.TypePing, checkconfig.TypeTCP, checkconfig.TypeDownload:
+	case checkconfig.TypeHTTP, checkconfig.TypePing, checkconfig.TypeTCP,
+		checkconfig.TypeDownload, checkconfig.TypeSSL, checkconfig.TypeDomain:
 		return nil
 	case checkconfig.TypePush:
 		return errors.New("外部上报监控没有可测试的目标(它由外部系统上报结果)")

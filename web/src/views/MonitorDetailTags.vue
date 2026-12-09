@@ -17,23 +17,52 @@ const isDownload = computed(() => props.monitor?.type === 'download')
 const isPush = computed(() => props.monitor?.type === 'push')
 const speedUnit = computed<string>(() => props.monitor?.speedUnit || 'KB/s')
 
-// 证书到期标签文本(仅 EXPIRING 状态返回非空;certDays 为负表示已过期)。
-const certTagText = computed(() => {
+// 证书到期标签(支持 OK / EXPIRING / EXPIRED / ERROR)。
+const certTag = computed(() => {
   const m = props.monitor
-  if (!m || !m.certCheck || m.certState !== 'EXPIRING') return ''
-  const days = m.certDays ?? 0
-  return days < 0 ? t('monitorDetail.certTagExpired') : t('monitorDetail.certTag', { days })
+  if (!m || !m.certCheck) return null
+  const st = m.cert?.state || m.certState || ''
+  if (!st) return null
+  const days = m.cert?.daysLeft ?? m.certDays ?? 0
+  const notAfter = m.cert?.notAfter || m.certNotAfter || ''
+  const err = m.cert?.error || ''
+  if (st === 'EXPIRED' || (st === 'EXPIRING' && days < 0)) {
+    return { type: 'danger' as const, text: t('monitorDetail.certTagExpired'), tip: t('monitorDetail.certTipExpired', { notAfter }) }
+  }
+  if (st === 'ERROR') {
+    return { type: 'danger' as const, text: t('monitorDetail.certTagError'), tip: t('monitorDetail.certTipError', { error: err }) }
+  }
+  if (st === 'EXPIRING') {
+    return { type: 'warning' as const, text: t('monitorDetail.certTag', { days }), tip: t('monitorDetail.certTip', { days, notAfter, threshold: m.certExpiryDays ?? 7 }) }
+  }
+  if (st === 'OK') {
+    return { type: 'success' as const, text: t('monitorDetail.certTag', { days }), tip: t('monitorDetail.certTip', { days, notAfter, threshold: m.certExpiryDays ?? 7 }) }
+  }
+  return null
 })
 
-// 证书到期标签的悬停说明(到期时间 / 剩余天数 / 阈值)。
-const certTipText = computed(() => {
-  const m = props.monitor || {}
-  const days = m.certDays ?? 0
-  const notAfter = m.certNotAfter || ''
-  if (days < 0) return t('monitorDetail.certTipExpired', { notAfter })
-  return t('monitorDetail.certTip', {
-    days, notAfter, threshold: m.certExpiryDays ?? 0,
-  })
+// 域名到期标签(支持 OK / EXPIRING / EXPIRED / ERROR)。
+const domainTag = computed(() => {
+  const m = props.monitor
+  if (!m || (!m.domainCheck && m.type !== 'domain')) return null
+  const d = m.domain
+  if (!d || !d.state) return null
+  const root = d.rootDomain || m.rootDomain || ''
+  const days = d.daysLeft ?? 0
+  const expireAt = d.expireAt || ''
+  if (d.state === 'EXPIRED') {
+    return { type: 'danger' as const, text: t('monitorDetail.domainTagExpired'), tip: t('monitorDetail.domainTipExpired', { root, expireAt }) }
+  }
+  if (d.state === 'ERROR') {
+    return { type: 'danger' as const, text: t('monitorDetail.domainTagError'), tip: t('monitorDetail.domainTipError', { root, error: d.error || '' }) }
+  }
+  if (d.state === 'EXPIRING') {
+    return { type: 'warning' as const, text: t('monitorDetail.domainTag', { days }), tip: t('monitorDetail.domainTip', { root, days, expireAt, threshold: m.domainExpiryDays ?? 30 }) }
+  }
+  if (d.state === 'OK') {
+    return { type: 'success' as const, text: t('monitorDetail.domainTag', { days }), tip: t('monitorDetail.domainTip', { root, days, expireAt, threshold: m.domainExpiryDays ?? 30 }) }
+  }
+  return null
 })
 
 // operatorLabel 把 JSON 断言的比较方式转成当前语言的展示(与后端 checkconfig 取值一致)。
@@ -81,10 +110,15 @@ function operatorLabel(op: string): string {
         }) }}
       </el-tag>
     </el-tooltip>
-    <!-- 证书到期(仅 HTTP(S) + 开启证书监控 + 有观测):正常时不显示,即将到期/已过期才挂出。 -->
-    <el-tooltip v-if="certTagText" :content="certTipText" placement="top">
-      <el-tag :type="(monitor.certDays ?? 0) < 0 ? 'danger' : 'warning'" size="small" disable-transitions>
-        {{ certTagText }}
+    <!-- 证书与域名到期状态标签 -->
+    <el-tooltip v-if="certTag" :content="certTag.tip" placement="top">
+      <el-tag :type="certTag.type" size="small" disable-transitions>
+        {{ certTag.text }}
+      </el-tag>
+    </el-tooltip>
+    <el-tooltip v-if="domainTag" :content="domainTag.tip" placement="top">
+      <el-tag :type="domainTag.type" size="small" disable-transitions>
+        {{ domainTag.text }}
       </el-tag>
     </el-tooltip>
     <el-tag :type="monitor.enabled ? 'success' : 'info'" size="small" disable-transitions class="um-tabular">

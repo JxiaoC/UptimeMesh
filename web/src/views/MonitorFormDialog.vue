@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus'
 import { http } from '../api/http'
@@ -13,8 +13,10 @@ export interface Agent {
   /** 节点自报的本机网络族可用性;null/缺省 = 老版本节点未上报(未知)。 */
   ipv4Available?: boolean | null
   ipv6Available?: boolean | null
-  /** 节点是否回报证书信息(老版本节点不回报,证书监控在它们身上静默失效)。 */
+  /** 节点是否回报证书信息 / 支持 SSL 探测 / 支持域名到期查询。 */
   certInfo?: boolean
+  sslProbe?: boolean
+  domainProbe?: boolean
 }
 
 const props = defineProps<{
@@ -42,8 +44,11 @@ const defaultForm = () => ({
   containsText: '', notContainsText: '',
   allowInsecureTLS: false, targetHost: '', port: 6379,
   invertMode: false,
-  // 证书到期监控(仅 HTTP(S) 生效):默认勾选、默认 7 天。
-  certCheck: true, certExpiryDays: 7,
+  // 证书到期监控(http / ssl / download / tcp):默认勾选(http)、7 天、24h 重复。
+  certCheck: true, certExpiryDays: 7, certRepeatHours: 24,
+  // 域名到期监控(domain 及可选附加模式):HTTPS 监控默认同时勾选,明文 HTTP 或纯 IP/localhost 自动关闭。
+  domainCheck: true, domainExpiryDays: 30, domainRepeatHours: 24,
+  domainManualExpire: false, domainManualExpireAt: '',
   // IP 协议族:auto = 交给系统(默认),ipv4 / ipv6 = 强制只走该族。
   ipVersion: 'auto' as 'auto' | 'ipv4' | 'ipv6',
   // 下载速度监控:阈值单位(KB/s | MB/s);阈值字段与 HTTP 共用 form.threshold,
@@ -63,6 +68,33 @@ const testing = ref(false)
 // 上一次的类型:类型切换时把"阈值"的默认值按新口径重置(100% ⇄ 10 MB/s),
 // 免得一个"100%"被静默当成"100 MB/s"。只由用户点击单选触发,编辑回显不动它。
 const lastType = ref('http')
+const certCheckTouched = ref(false)
+const domainCheckTouched = ref(false)
+
+function isHttpsUrl(raw: string): boolean {
+  return raw.trim().toLowerCase().startsWith('https://')
+}
+
+function isPlainHttpUrl(raw: string): boolean {
+  return raw.trim().toLowerCase().startsWith('http://')
+}
+
+// looksLikeDomainHost 判断 URL 主机名是否像域名(排除纯 IP / localhost / 单段主机名);
+// 用户刚输入或尚未输完时返回 true,避免打字中途误关默认勾选。
+function looksLikeDomainHost(raw: string): boolean {
+  const s = raw.trim()
+  if (!s || !s.includes('://')) return true
+  try {
+    const u = new URL(s)
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    if (!host || host === 'localhost' || /^\d+(\.\d+){3}$/.test(host) || host.includes(':') || !host.includes('.')) {
+      return false
+    }
+    return true
+  } catch {
+    return true
+  }
+}
 // testResult 是最近一次「测试」的结果:null 表示还没测过(面板不显示)。
 // 失败时自动展开请求/返回明细 —— 那正是用户点测试的原因。
 const testResult = ref<TestResult | null>(null)
@@ -88,8 +120,27 @@ interface TestResult {
   speedKbps?: number
   bytes?: number
   speedUnit?: string
-  // 证书到期时间(Unix 秒;0/缺省 = 无观测:明文 HTTP 或 TLS 握手失败)。
+  // 证书与域名到期元数据(测试面板展示完整信息)。
   certNotAfterUnix?: number
+  cert?: {
+    notBefore?: string
+    notAfter?: string
+    daysLeft?: number
+    issuer?: string
+    subject?: string
+    sans?: string[]
+    tlsVersion?: string
+    verifyError?: string
+  }
+  domain?: {
+    rootDomain?: string
+    registrar?: string
+    createdAt?: string
+    expireAt?: string
+    daysLeft?: number
+    source?: string
+    error?: string
+  }
   request?: {
     method?: string
     url?: string
@@ -124,6 +175,8 @@ const jsonOperators = computed(() => [
 
 function open() {
   form.value = defaultForm()
+  certCheckTouched.value = false
+  domainCheckTouched.value = false
   // 上一次的测试结果属于上一次打开的表单:重新打开时清掉,免得张冠李戴。
   testResult.value = null
   testDetailOpen.value = false
@@ -156,11 +209,18 @@ function applySource(m: any) {
     containsText: (m.expectContains || []).join('\n'),
     notContainsText: (m.expectNotContains || []).join('\n'),
     allowInsecureTLS: !!m.allowInsecureTLS, targetHost: m.targetHost || '',
-    port: m.port || 6379,
+    port: m.port || (m.type === 'ssl' ? 443 : 6379),
     ipVersion: (m.ipVersion || 'auto') as 'auto' | 'ipv4' | 'ipv6',
     speedUnit: (m.speedUnit || DEFAULT_SPEED_UNIT) as SpeedUnit,
-    // 证书监控:老配置缺字段(undefined)按默认勾选处理,与后端归一化一致。
-    certCheck: m.certCheck !== false, certExpiryDays: m.certExpiryDays || 7,
+    // 证书与域名监控回显。
+    certCheck: m.type === 'ssl' ? true : (m.type === 'http' ? m.certCheck !== false : !!m.certCheck),
+    certExpiryDays: m.certExpiryDays || 7,
+    certRepeatHours: m.certRepeatHours ?? 24,
+    domainCheck: m.type === 'domain' ? true : !!m.domainCheck,
+    domainExpiryDays: m.domainExpiryDays || 30,
+    domainRepeatHours: m.domainRepeatHours ?? 24,
+    domainManualExpire: !!m.domainManualExpire,
+    domainManualExpireAt: m.domainManualExpireAt || '',
     pushToken: m.pushToken || '', pushUrl: m.pushUrl || '',
     invertMode: !!m.invertMode,
     jsonPath: m.jsonPath || '',
@@ -180,22 +240,81 @@ function onTypeChange(next: string) {
   if (next === 'download' && was !== 'download') {
     form.value.threshold = 10
     form.value.speedUnit = 'MB/s'
+    form.value.certCheck = false
   } else if (next !== 'download' && was === 'download') {
     form.value.threshold = 100
     form.value.speedUnit = DEFAULT_SPEED_UNIT
   }
+  if (next === 'ssl') {
+    form.value.port = 443
+    form.value.period = 3600
+    form.value.timeout = 10
+    form.value.threshold = 100
+    form.value.consecutive = 1
+    form.value.certCheck = true
+    form.value.certExpiryDays = form.value.certExpiryDays || 7
+    form.value.certRepeatHours = form.value.certRepeatHours ?? 24
+    if (!domainCheckTouched.value) form.value.domainCheck = false
+  } else if (next === 'domain') {
+    form.value.period = 43200
+    form.value.timeout = 15
+    form.value.threshold = 100
+    form.value.consecutive = 1
+    form.value.invertMode = false
+    form.value.certCheck = false
+    form.value.domainCheck = true
+    form.value.domainExpiryDays = form.value.domainExpiryDays || 30
+    form.value.domainRepeatHours = form.value.domainRepeatHours ?? 24
+  } else {
+    if (was === 'ssl' || was === 'domain') {
+      form.value.period = 60
+      form.value.timeout = 10
+      form.value.consecutive = 3
+    }
+    if (next === 'tcp') {
+      if (was === 'ssl' || was === 'domain') form.value.port = 6379
+      if (!certCheckTouched.value) form.value.certCheck = false
+      if (!domainCheckTouched.value) form.value.domainCheck = false
+    } else if (next === 'http') {
+      if (!props.editing) {
+        if (!certCheckTouched.value) form.value.certCheck = true
+        if (!domainCheckTouched.value) {
+          form.value.domainCheck = !isPlainHttpUrl(form.value.url) && looksLikeDomainHost(form.value.url)
+        }
+      }
+    } else if (next === 'download' || next === 'ping') {
+      if (!domainCheckTouched.value) form.value.domainCheck = false
+    }
+  }
 }
 
-// pushThreshold 是外部上报监控恒定的阈值(与后端 store.PushThreshold 同值):
-// 这类监控没有可调的可用率阈值,载荷里固定回它。
-const pushThreshold = 100
+watch(
+  () => form.value.url,
+  (val) => {
+    if (props.editing || props.copyFrom || form.value.type !== 'http') return
+    if (isHttpsUrl(val)) {
+      if (!certCheckTouched.value) form.value.certCheck = true
+      if (!domainCheckTouched.value) form.value.domainCheck = looksLikeDomainHost(val)
+    } else if (isPlainHttpUrl(val)) {
+      if (!domainCheckTouched.value) form.value.domainCheck = false
+    }
+  },
+)
 
-// isDownload 下载速度监控:请求侧与 HTTP 相同,但阈值是速度、没有内容类断言与反转模式。
+const pushThreshold = 100
 const isDownload = computed(() => form.value.type === 'download')
-// isPush 外部上报:没有探测目标,也没有可用率阈值(每轮只有一个样本,成功率非 0% 即
-// 100%,填多少判定都一样;填 0 还会变成"永不告警")。表单因此不给阈值这一项,
-// 连续性字段的文案也换成外部上报的口径(未上报/上报故障)。
 const isPush = computed(() => form.value.type === 'push')
+const isSSL = computed(() => form.value.type === 'ssl')
+const isDomain = computed(() => form.value.type === 'domain')
+const supportsCertCheck = computed(() =>
+  ['http', 'ssl', 'download', 'tcp'].includes(form.value.type),
+)
+const supportsDomainCheck = computed(() =>
+  ['domain', 'http', 'download', 'tcp', 'ping', 'ssl'].includes(form.value.type),
+)
+const periodMin = computed(() => (isDomain.value ? 60 : 10))
+const periodMax = computed(() => (isSSL.value || isDomain.value ? 86400 : 3600))
+const timeoutMax = computed(() => (isSSL.value || isDomain.value ? 120 : 3600))
 // 速度单位是代码常量,不需要翻译;列表只影响下拉顺序与取值。
 const speedUnits = SPEED_UNITS
 
@@ -256,8 +375,14 @@ async function copyPushUrl() {
 // certOldNodes 统计已批准节点里"不回报证书信息"的数量(老版本 Agent):
 // 勾选了证书监控却全是老节点时,这条监控的证书提醒不会生效 —— 必须在保存前说清楚
 // (与 ipVersionHint 同款:能力协商没声明的节点就是"做不到",不是"未知")。
-const certOldNodes = computed(() => props.agents.filter(
-  (a) => a.status === 'approved' && !a.certInfo,
+const certOldNodes = computed(() => props.agents.filter((a) => {
+  if (a.status !== 'approved') return false
+  if (form.value.type === 'ssl' || form.value.type === 'tcp') return !a.sslProbe
+  return !a.certInfo
+}).length)
+
+const domainOldNodes = computed(() => props.agents.filter(
+  (a) => a.status === 'approved' && !a.domainProbe,
 ).length)
 
 const CODE_MIN = 100
@@ -377,6 +502,21 @@ const testSpeedText = computed(() =>
 // testCertText 测试结果的证书信息(仅 HTTP(S) 且有证书观测时给值):
 // 弹窗里当场看到"这张证书还有几天到期",不必等一轮真实探测。
 const testCertText = computed(() => {
+  const c = testResult.value?.cert
+  if (c && c.notAfter) {
+    const days = c.daysLeft ?? 0
+    const main = days < 0
+      ? t('monitorForm.certTestExpired', { notAfter: c.notAfter })
+      : t('monitorForm.certTestLine', { days, notAfter: c.notAfter })
+    const meta = (c.subject || c.issuer)
+      ? ' · ' + t('monitorForm.certTestMeta', {
+        subject: c.subject || '—',
+        issuer: c.issuer || '—',
+        tlsVersion: c.tlsVersion || 'TLS',
+      })
+      : ''
+    return main + meta
+  }
   const sec = testResult.value?.certNotAfterUnix
   if (!sec) return ''
   const notAfter = new Date(sec * 1000)
@@ -385,6 +525,22 @@ const testCertText = computed(() => {
   return days < 0
     ? t('monitorForm.certTestExpired', { notAfter: text })
     : t('monitorForm.certTestLine', { days, notAfter: text })
+})
+
+const testDomainText = computed(() => {
+  const d = testResult.value?.domain
+  if (!d || !d.expireAt) return ''
+  const days = d.daysLeft ?? 0
+  const main = days < 0
+    ? t('monitorForm.domainTestExpired', { root: d.rootDomain || '', expireAt: d.expireAt })
+    : t('monitorForm.domainTestLine', { root: d.rootDomain || '', days, expireAt: d.expireAt })
+  const meta = d.registrar || d.source
+    ? ' · ' + t('monitorForm.domainTestMeta', {
+      registrar: d.registrar || '—',
+      source: (d.source || '').toUpperCase() || '—',
+    })
+    : ''
+  return main + meta
 })
 
 const testAlertTitle = computed(() => {
@@ -513,6 +669,8 @@ defineExpose({ open })
           <el-radio-button value="tcp">{{ t('type.tcp') }}</el-radio-button>
           <el-radio-button value="push">{{ t('type.push') }}</el-radio-button>
           <el-radio-button value="download">{{ t('type.download') }}</el-radio-button>
+          <el-radio-button value="ssl">{{ t('type.ssl') }}</el-radio-button>
+          <el-radio-button value="domain">{{ t('type.domain') }}</el-radio-button>
         </el-radio-group>
       </el-form-item>
       <el-form-item v-if="form.type === 'push'" :label="t('monitorForm.pushUrlLabel')">
@@ -623,21 +781,6 @@ defineExpose({ open })
         <el-form-item label="HTTPS">
           <el-checkbox v-model="form.allowInsecureTLS">{{ t('monitorForm.ignoreTls') }}</el-checkbox>
         </el-form-item>
-        <!-- 证书到期监控:仅 HTTP(S) 提供;勾选后每轮探测顺带读证书到期时间,
-             剩余天数低于阈值即按独立事件(CERT_EXPIRING)发通知。默认勾选、默认 7 天。 -->
-        <el-form-item :label="t('monitorForm.certCheck')">
-          <el-checkbox v-model="form.certCheck">{{ t('monitorForm.certCheckLabel') }}</el-checkbox>
-          <template v-if="form.certCheck">
-            <el-input-number v-model="form.certExpiryDays" :min="1" :max="365" style="margin-left:12px" />
-            <span class="tip">{{ t('monitorForm.certExpiryDaysTip') }}</span>
-          </template>
-          <div class="tip cert-tip" style="display:block">
-            {{ t('monitorForm.certCheckTip') }}
-          </div>
-          <div v-if="form.certCheck && certOldNodes > 0" class="tip cert-tip warn" style="display:block">
-            {{ t('monitorForm.certNodesOld', { count: certOldNodes }) }}
-          </div>
-        </el-form-item>
       </template>
       <template v-else-if="form.type === 'download'">
         <!-- 下载速度监控:请求侧与 HTTP 一致(URL/方法/请求头/请求体/证书),
@@ -675,11 +818,83 @@ defineExpose({ open })
           <span class="tip">{{ t('monitorForm.portTip') }}</span>
         </el-form-item>
       </template>
+      <template v-else-if="form.type === 'ssl'">
+        <el-form-item :label="t('monitorForm.targetHost')" required>
+          <el-input v-model="form.targetHost" :placeholder="t('monitorForm.targetHostPlaceholderSsl')" />
+        </el-form-item>
+        <el-form-item :label="t('monitorForm.port')" required>
+          <el-input-number v-model="form.port" :min="1" :max="65535" />
+          <span class="tip">{{ t('monitorForm.sslPortTip') }}</span>
+        </el-form-item>
+        <el-form-item label="TLS">
+          <el-checkbox v-model="form.allowInsecureTLS">{{ t('monitorForm.ignoreTls') }}</el-checkbox>
+        </el-form-item>
+      </template>
+      <template v-else-if="form.type === 'domain'">
+        <el-form-item :label="t('monitorForm.targetHost')" required>
+          <el-input v-model="form.targetHost" :placeholder="t('monitorForm.targetHostPlaceholderDomain')" />
+          <div class="tip cert-tip" style="display:block">{{ t('monitorForm.domainHostTip') }}</div>
+        </el-form-item>
+      </template>
       <template v-else-if="form.type === 'ping'">
         <el-form-item :label="t('monitorForm.targetHost')" required>
           <el-input v-model="form.targetHost" :placeholder="t('monitorForm.targetHostPlaceholderPing')" />
         </el-form-item>
       </template>
+
+      <!-- SSL 证书到期监控:支持 ssl(强制)、http(默认开)、download / tcp(可选附加)。 -->
+      <el-form-item v-if="supportsCertCheck" :label="t('monitorForm.certCheck')">
+        <el-checkbox v-model="form.certCheck" :disabled="isSSL" @change="certCheckTouched = true">{{ t('monitorForm.certCheckLabel') }}</el-checkbox>
+        <template v-if="form.certCheck">
+          <el-input-number v-model="form.certExpiryDays" :min="1" :max="365" style="margin-left:12px" />
+          <span class="tip">{{ t('monitorForm.certExpiryDaysTip') }}</span>
+          <div style="margin-top:8px; width:100%">
+            <span class="tip" style="margin-left:0; margin-right:8px">{{ t('monitorForm.certRepeatHoursLabel') }}</span>
+            <el-input-number v-model="form.certRepeatHours" :min="0" :max="720" size="small" />
+            <span class="tip">{{ t('monitorForm.certRepeatHoursTip') }}</span>
+          </div>
+          <div v-if="form.type === 'tcp'" style="margin-top:6px; width:100%">
+            <el-checkbox v-model="form.allowInsecureTLS">{{ t('monitorForm.ignoreTls') }}</el-checkbox>
+          </div>
+        </template>
+        <div class="tip cert-tip" style="display:block">{{ t('monitorForm.certCheckTip') }}</div>
+        <div v-if="form.certCheck && certOldNodes > 0" class="tip cert-tip warn" style="display:block">
+          {{ t('monitorForm.certNodesOld', { count: certOldNodes }) }}
+        </div>
+      </el-form-item>
+
+      <!-- 域名到期监控:支持 domain(强制)、https(默认开) 及 http / download / tcp / ping / ssl(可选附加)。 -->
+      <el-form-item v-if="supportsDomainCheck" :label="t('monitorForm.domainCheck')">
+        <el-checkbox v-model="form.domainCheck" :disabled="isDomain" @change="domainCheckTouched = true">{{ t('monitorForm.domainCheckLabel') }}</el-checkbox>
+        <template v-if="form.domainCheck">
+          <el-input-number v-model="form.domainExpiryDays" :min="1" :max="365" style="margin-left:12px" />
+          <span class="tip">{{ t('monitorForm.domainExpiryDaysTip') }}</span>
+          <div style="margin-top:8px; width:100%">
+            <span class="tip" style="margin-left:0; margin-right:8px">{{ t('monitorForm.certRepeatHoursLabel') }}</span>
+            <el-input-number v-model="form.domainRepeatHours" :min="0" :max="720" size="small" />
+            <span class="tip">{{ t('monitorForm.domainRepeatHoursTip') }}</span>
+          </div>
+          <div style="margin-top:8px; width:100%">
+            <el-checkbox v-model="form.domainManualExpire">{{ t('monitorForm.domainManualExpireLabel') }}</el-checkbox>
+            <el-date-picker
+              v-if="form.domainManualExpire"
+              v-model="form.domainManualExpireAt"
+              type="date"
+              value-format="YYYY-MM-DD"
+              size="small"
+              style="margin-left:10px; width:160px"
+              :placeholder="t('monitorForm.domainManualExpirePlaceholder')"
+            />
+            <div v-if="form.domainManualExpire" class="tip cert-tip" style="display:block">
+              {{ t('monitorForm.domainManualExpireTip') }}
+            </div>
+          </div>
+        </template>
+        <div class="tip cert-tip" style="display:block">{{ t('monitorForm.domainCheckTip') }}</div>
+        <div v-if="form.domainCheck && !form.domainManualExpire && domainOldNodes > 0" class="tip cert-tip warn" style="display:block">
+          {{ t('monitorForm.domainNodesOld', { count: domainOldNodes }) }}
+        </div>
+      </el-form-item>
 
       <!-- IP 协议族:auto 交给系统、ipv4/ipv6 强制该族。外部上报没有节点探测,不给这项。 -->
       <el-form-item v-if="form.type !== 'push'" :label="t('monitorForm.ipVersion')">
@@ -696,24 +911,27 @@ defineExpose({ open })
         </div>
       </el-form-item>
 
-      <el-form-item v-if="!isDownload" :label="t('monitorForm.invertMode')">
+      <el-form-item v-if="!isDownload && !isDomain" :label="t('monitorForm.invertMode')">
         <el-switch v-model="form.invertMode" />
         <span class="tip">{{ t('monitorForm.invertModeTip') }}</span>
       </el-form-item>
-      <el-form-item v-else :label="t('monitorForm.invertMode')">
+      <el-form-item v-else-if="isDownload" :label="t('monitorForm.invertMode')">
         <span class="tip" style="margin-left:0">{{ t('monitorForm.downloadNoInvert') }}</span>
       </el-form-item>
 
       <el-form-item :label="t('monitorForm.period')" required>
-        <el-input-number v-model="form.period" :min="10" :max="3600" />
+        <el-input-number v-model="form.period" :min="periodMin" :max="periodMax" />
         <span class="tip">
           {{ form.type === 'push'
             ? t('monitorForm.periodTipPush')
-            : isDownload ? t('monitorForm.periodTipDownload') : t('monitorForm.periodTip') }}
+            : isDownload ? t('monitorForm.periodTipDownload')
+            : isSSL ? t('monitorForm.periodTipSsl')
+            : isDomain ? t('monitorForm.periodTipDomain')
+            : t('monitorForm.periodTip') }}
         </span>
       </el-form-item>
       <el-form-item v-if="form.type !== 'push'" :label="t('monitorForm.timeout')" required>
-        <el-input-number v-model="form.timeout" :min="1" :max="3600" />
+        <el-input-number v-model="form.timeout" :min="1" :max="timeoutMax" />
       </el-form-item>
       <!-- 外部上报不给可用率阈值:每轮只有一个样本,成功率非 0% 即 100%,阈值填多少
            判定结果都一样,而填 0 会让这条监控永不告警(判定式 成功率 < 阈值 恒为假)。 -->
@@ -783,6 +1001,7 @@ defineExpose({ open })
         <div class="test-meta">
           {{ testMetaText }}
           <template v-if="testCertText"> · {{ testCertText }}</template>
+          <template v-if="testDomainText"> · {{ testDomainText }}</template>
           <template v-if="testResult.invertMode">
             · {{ t('monitorForm.test.invertProbe', {
               result: t(testResult.probeOk ? 'monitorForm.test.probeOk' : 'monitorForm.test.probeFail'),

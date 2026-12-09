@@ -132,10 +132,12 @@ func (a *API) buildConfigFile(ctx context.Context, now time.Time) (*configfile.F
 	for ev, tpl := range st.NotifyTemplates {
 		tmpls[ev] = notifytmpl.Template{Title: tpl.Title, Content: tpl.Content}
 	}
+	domainInterval := store.NormalizeDomainCheckIntervalHours(st.DomainCheckIntervalHours)
 	file.Settings = &configfile.Settings{
-		ResultRetentionDays: &days,
-		StatusStripRounds:   &rounds,
-		NotifyTemplates:     &tmpls,
+		ResultRetentionDays:      &days,
+		StatusStripRounds:        &rounds,
+		DomainCheckIntervalHours: &domainInterval,
+		NotifyTemplates:          &tmpls,
 	}
 	return file, warnings, nil
 }
@@ -170,9 +172,24 @@ func monitorEntry(m *store.Monitor) configfile.Monitor {
 		entry.ExpectNotContains = m.ExpectNotContains
 		entry.JSONPath, entry.JSONPathOperator = m.JsonPath, m.JsonPathOperator
 		entry.JSONAssertExpected = m.JsonAssertExpect
-		// 证书到期监控也只对 http 有意义(理由同上:其余类型导出是永不生效的配置)。
-		certCheck, certDays := m.CertCheck, m.CertExpiryDays
-		entry.CertCheck, entry.CertExpiryDays = &certCheck, &certDays
+	}
+	if m.Type == checkconfig.TypeHTTP || m.Type == checkconfig.TypeSSL ||
+		m.Type == checkconfig.TypeDownload || m.Type == checkconfig.TypeTCP {
+		certCheck, certDays, certRepeat := m.CertCheck, m.CertExpiryDays, m.CertRepeatHours
+		entry.CertCheck, entry.CertExpiryDays, entry.CertRepeatHours = &certCheck, &certDays, &certRepeat
+	}
+	if m.Type == checkconfig.TypeDomain || m.DomainCheck || m.Type == checkconfig.TypeHTTP {
+		domCheck := m.DomainCheck
+		entry.DomainCheck = &domCheck
+		if m.Type == checkconfig.TypeDomain || m.DomainCheck {
+			domDays, domRepeat := m.DomainExpiryDays, m.DomainRepeatHours
+			entry.DomainExpiryDays, entry.DomainRepeatHours = &domDays, &domRepeat
+			if m.DomainManualExpire && !m.DomainManualExpireAt.IsZero() {
+				man := true
+				entry.DomainManualExpire = &man
+				entry.DomainManualExpireAt = fmtTime(m.DomainManualExpireAt)
+			}
+		}
 	}
 	return entry
 }

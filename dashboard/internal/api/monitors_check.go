@@ -10,6 +10,7 @@ import (
 	"github.com/gogf/gf/v2/frame/g"
 	"github.com/gogf/gf/v2/net/ghttp"
 
+	"github.com/uptimemesh/dashboard/internal/alert"
 	"github.com/uptimemesh/dashboard/internal/hub"
 	"github.com/uptimemesh/dashboard/internal/scheduler"
 	"github.com/uptimemesh/dashboard/internal/store"
@@ -120,6 +121,28 @@ func testCheckOf(req *monitorReq) (*store.Monitor, error) {
 			return nil, errors.New("TCP 端口须在 1~65535 之间")
 		}
 		m.Port = req.Port
+		m.CertCheck = req.CertCheck != nil && *req.CertCheck
+		m.AllowInsecureTLS = req.AllowInsecure
+	case checkconfig.TypeSSL:
+		host, port, _, err := probe.NormalizeDomainInput(req.TargetHost, req.Port)
+		if err != nil {
+			return nil, fmt.Errorf("SSL 监控目标非法: %v", err)
+		}
+		m.TargetHost = host
+		m.Port = port
+		m.AllowInsecureTLS = req.AllowInsecure
+		m.CertCheck = true
+	case checkconfig.TypeDomain:
+		root := probe.ExtractRootDomain(req.TargetHost)
+		if root == "" {
+			return nil, errors.New("请输入有效域名(不支持纯 IP 或 localhost)")
+		}
+		m.TargetHost = root
+		m.RootDomain = root
+		m.InvertMode = false
+		if req.Timeout < 1 {
+			m.Timeout = 15
+		}
 	}
 	return m, nil
 }
@@ -157,6 +180,18 @@ func (a *API) pickTestAgent(ctx context.Context, req *monitorReq, prefer string)
 			return true
 		}
 	}
+	reqType := strings.ToLower(strings.TrimSpace(req.Type))
+	needCap := ""
+	switch reqType {
+	case checkconfig.TypeSSL:
+		needCap = protocol.CapSSLProbe
+	case checkconfig.TypeDomain:
+		needCap = protocol.CapDomainProbe
+	case checkconfig.TypeTCP:
+		if req.CertCheck != nil && *req.CertCheck {
+			needCap = protocol.CapSSLProbe
+		}
+	}
 	var scoped, online, capable int
 	var first, preferred *store.Agent
 	for _, ag := range approved {
@@ -171,6 +206,9 @@ func (a *API) pickTestAgent(ctx context.Context, req *monitorReq, prefer string)
 		online++
 		if !ag.Supports(protocol.CapProbeTest) {
 			continue // 老版本不认识 probe_test 帧:发过去只会石沉大海
+		}
+		if needCap != "" && !ag.Supports(needCap) {
+			continue
 		}
 		capable++
 		if first == nil {
@@ -230,8 +268,57 @@ func testResultView(agent *store.Agent, m *store.Monitor, res *protocol.ProbeTes
 	// 下载速度监控的测试结果要带上测得的平均速度与字节数(弹窗展示"有多快")。
 	view["speedKbps"] = round2(res.SpeedKbps)
 	view["bytes"] = res.Bytes
-	// 证书观测(仅 HTTP(S) 且节点回报时非 0):测试面板当场显示"这张证书还有几天到期"。
+	// 证书观测与域名观测:测试面板当场展示完整 SSL 证书与根域名到期元数据。
 	view["certNotAfterUnix"] = res.CertNotAfterUnix
+	if res.Cert != nil {
+		notAfterStr := ""
+		notBeforeStr := ""
+		days := 0
+		if res.Cert.NotAfterUnix > 0 {
+			na := time.Unix(res.Cert.NotAfterUnix, 0).UTC()
+			notAfterStr = fmtTime(na)
+			days = alert.DaysRemainingFloor(na, time.Now())
+		}
+		if res.Cert.NotBeforeUnix > 0 {
+			notBeforeStr = fmtTime(time.Unix(res.Cert.NotBeforeUnix, 0).UTC())
+		}
+		sans := res.Cert.SANs
+		if sans == nil {
+			sans = []string{}
+		}
+		view["cert"] = g.Map{
+			"notBefore":   notBeforeStr,
+			"notAfter":    notAfterStr,
+			"daysLeft":    days,
+			"issuer":      res.Cert.Issuer,
+			"subject":     res.Cert.Subject,
+			"sans":        sans,
+			"tlsVersion":  res.Cert.TLSVersion,
+			"verifyError": res.Cert.VerifyError,
+		}
+	}
+	if res.Domain != nil {
+		expStr := ""
+		createdStr := ""
+		days := 0
+		if res.Domain.ExpireAtUnix > 0 {
+			exp := time.Unix(res.Domain.ExpireAtUnix, 0).UTC()
+			expStr = fmtTime(exp)
+			days = alert.DaysRemainingFloor(exp, time.Now())
+		}
+		if res.Domain.CreatedAtUnix > 0 {
+			createdStr = fmtTime(time.Unix(res.Domain.CreatedAtUnix, 0).UTC())
+		}
+		view["domain"] = g.Map{
+			"rootDomain": res.Domain.RootDomain,
+			"registrar":  res.Domain.Registrar,
+			"createdAt":  createdStr,
+			"expireAt":   expStr,
+			"daysLeft":   days,
+			"source":     res.Domain.Source,
+			"error":      res.Domain.Error,
+		}
+	}
 	if d := res.Detail; d != nil {
 		view["request"] = g.Map{
 			"method": d.Method, "url": d.URL, "headers": d.Headers,

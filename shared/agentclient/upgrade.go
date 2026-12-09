@@ -31,7 +31,12 @@ const (
 // cert_info 同理:声明本节点会在 HTTP(S) 结果里回报证书到期时间;老节点恒不回报,
 // 证书监控在它们身上静默失效,表单要据能力协商提示用户升级(见 AGENTS.md「Agent 版本号」)。
 func capabilities() []string {
-	caps := []string{protocol.CapProbeTest, protocol.CapCertInfo}
+	caps := []string{
+		protocol.CapProbeTest,
+		protocol.CapCertInfo,
+		protocol.CapSSLProbe,
+		protocol.CapDomainProbe,
+	}
 	if selfUpgradeSupported() {
 		caps = append(caps, protocol.CapSelfUpgrade)
 	}

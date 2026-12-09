@@ -56,12 +56,29 @@ type Payload struct {
 	AgentName     string `json:"agentName,omitempty"`
 	AgentPlatform string `json:"agentPlatform,omitempty"`
 	AgentIP       string `json:"agentIP,omitempty"`
-	// CertDays / CertNotAfter / CertThreshold 仅证书事件(CERT_EXPIRING/CERT_RENEWED)有值:
-	// 剩余天数、证书到期时间(服务端本地时区文本)与配置的提醒阈值天数。
-	CertDays      int    `json:"certDays,omitempty"`
-	CertNotAfter  string `json:"certNotAfter,omitempty"`
-	CertThreshold int    `json:"certThreshold,omitempty"`
-	Timestamp     string `json:"timestamp"`
+	// CertDays / CertNotAfter / CertThreshold 及以下字段为证书事件(CERT_EXPIRING/CERT_RENEWED)载荷。
+	CertDays       int    `json:"certDays,omitempty"`
+	CertNotAfter   string `json:"certNotAfter,omitempty"`
+	CertNotBefore  string `json:"certNotBefore,omitempty"`
+	CertThreshold  int    `json:"certThreshold,omitempty"`
+	CertStatus     string `json:"certStatus,omitempty"`
+	CertIssuer     string `json:"certIssuer,omitempty"`
+	CertSubject    string `json:"certSubject,omitempty"`
+	CertTLSVersion string `json:"certTlsVersion,omitempty"`
+	CertError      string `json:"certError,omitempty"`
+	AlertCount     int    `json:"alertCount,omitempty"`
+	RepeatHours    int    `json:"repeatHours,omitempty"`
+	// RootDomain 及以下字段为域名到期事件(DOMAIN_EXPIRING/DOMAIN_RENEWED)载荷。
+	RootDomain      string `json:"rootDomain,omitempty"`
+	DomainStatus    string `json:"domainStatus,omitempty"`
+	DomainDays      int    `json:"domainDays,omitempty"`
+	DomainExpireAt  string `json:"domainExpireAt,omitempty"`
+	DomainThreshold int    `json:"domainThreshold,omitempty"`
+	DomainRegistrar string `json:"domainRegistrar,omitempty"`
+	DomainSource    string `json:"domainSource,omitempty"`
+	DomainError     string `json:"domainError,omitempty"`
+	RelatedMonitors string `json:"relatedMonitors,omitempty"`
+	Timestamp       string `json:"timestamp"`
 }
 
 // 节点明细的状态取值(进模板变量与结构化载荷,前端据此上色)。
@@ -225,22 +242,53 @@ func agentChannels(channels []*store.Channel) []*store.Channel {
 // Enabled 开关 —— 证书提醒本来就属于"这个监控的告警",不该另起一套路由。
 func (n *Notifier) EmitCertEvent(ctx context.Context, m *store.Monitor, ev alert.CertEvent) {
 	ts := time.Now().Format(time.RFC3339)
-	notAfter := ev.NotAfter.Format("2006-01-02 15:04:05")
+	notAfter := formatLocalTime(ev.NotAfter)
+	notBefore := formatLocalTime(ev.NotBefore)
+	statusText := expiryStatusLabel(ev.Severity, ev.Type == alert.EventCertRenewed)
+	alertCount := ev.AlertCount
+	if alertCount <= 0 && ev.Type == alert.EventCertExpiring {
+		alertCount = 1
+	}
+	alertCountText := ""
+	if alertCount > 0 {
+		alertCountText = strconv.Itoa(alertCount)
+	}
+	repeatHoursText := strconv.Itoa(ev.RepeatHours)
 	vars := notifytmpl.Vars{
 		Event: ev.Type, MonitorID: m.ID.Hex(), MonitorName: m.Name,
 		MonitorType: strings.ToUpper(m.Type), URL: urlOf(m),
-		CertDays:      strconv.Itoa(ev.Days),
-		CertNotAfter:  notAfter,
-		CertThreshold: strconv.Itoa(ev.ThresholdDays),
-		Timestamp:     ts,
+		CertDays:       strconv.Itoa(ev.Days),
+		CertNotAfter:   notAfter,
+		CertNotBefore:  notBefore,
+		CertThreshold:  strconv.Itoa(ev.ThresholdDays),
+		CertStatus:     statusText,
+		CertIssuer:     ev.Issuer,
+		CertSubject:    ev.Subject,
+		CertTLSVersion: ev.TLSVersion,
+		CertError:      ev.VerifyError,
+		AlertCount:     alertCountText,
+		RepeatHours:    repeatHoursText,
+		Duration:       durationText(ev.DurationSec),
+		Timestamp:      ts,
 	}
 	rendered := notifytmpl.Render(n.template(ctx, ev.Type, m.Type), vars)
 	p := Payload{
 		Event: ev.Type, Title: rendered.Title, Content: rendered.Content,
 		MonitorID: m.ID.Hex(), MonitorName: m.Name,
 		MonitorType: m.Type, URL: urlOf(m),
-		CertDays: ev.Days, CertNotAfter: notAfter, CertThreshold: ev.ThresholdDays,
-		Timestamp: ts,
+		DurationSec:    ev.DurationSec,
+		CertDays:       ev.Days,
+		CertNotAfter:   notAfter,
+		CertNotBefore:  notBefore,
+		CertThreshold:  ev.ThresholdDays,
+		CertStatus:     statusText,
+		CertIssuer:     ev.Issuer,
+		CertSubject:    ev.Subject,
+		CertTLSVersion: ev.TLSVersion,
+		CertError:      ev.VerifyError,
+		AlertCount:     alertCount,
+		RepeatHours:    ev.RepeatHours,
+		Timestamp:      ts,
 	}
 	active := enabledChannels(n.st.FindChannelsByIDs(ctx, m.ChannelIds))
 	// 与 EmitMonitorEvent 同一口径:勾选的渠道一个都不可用时留日志,别让"怎么没发出来"只能翻库。
@@ -249,6 +297,142 @@ func (n *Notifier) EmitCertEvent(ctx context.Context, m *store.Monitor, ev alert
 			m.Name, len(m.ChannelIds), ev.Type)
 	}
 	n.dispatch(ctx, active, p)
+}
+
+// EmitDomainEvent 异步向关联监控并集后的去重渠道投递根域名到期事件(DOMAIN_EXPIRING/DOMAIN_RENEWED)。
+func (n *Notifier) EmitDomainEvent(ctx context.Context, rootDomain string,
+	relatedMonitors []*store.Monitor, ev alert.DomainEvent, channelIDs []string) {
+	ts := time.Now().Format(time.RFC3339)
+	expireAt := formatLocalTime(ev.ExpireAt)
+	statusText := expiryStatusLabel(ev.Severity, ev.EventType == alert.EventDomainRenewed)
+	sourceText := domainSourceLabel(ev.Source)
+
+	names := make([]string, 0, len(relatedMonitors))
+	primaryID := ""
+	primaryName := rootDomain
+	for _, rm := range relatedMonitors {
+		if rm == nil {
+			continue
+		}
+		if primaryID == "" {
+			primaryID = rm.ID.Hex()
+			primaryName = rm.Name
+		}
+		names = append(names, rm.Name)
+	}
+	relatedText := strings.Join(names, ", ")
+	if relatedText == "" {
+		relatedText = rootDomain
+	}
+
+	alertCount := ev.AlertCount
+	if alertCount <= 0 && ev.EventType == alert.EventDomainExpiring {
+		alertCount = 1
+	}
+	alertCountText := ""
+	if alertCount > 0 {
+		alertCountText = strconv.Itoa(alertCount)
+	}
+
+	vars := notifytmpl.Vars{
+		Event:           ev.EventType,
+		MonitorID:       primaryID,
+		MonitorName:     primaryName,
+		MonitorType:     strings.ToUpper(checkconfig.TypeDomain),
+		URL:             rootDomain,
+		RootDomain:      rootDomain,
+		DomainStatus:    statusText,
+		DomainDays:      strconv.Itoa(ev.DaysLeft),
+		DomainExpireAt:  expireAt,
+		DomainThreshold: strconv.Itoa(ev.ThresholdDays),
+		DomainRegistrar: ev.Registrar,
+		DomainSource:    sourceText,
+		DomainError:     ev.Error,
+		RelatedMonitors: relatedText,
+		AlertCount:      alertCountText,
+		RepeatHours:     strconv.Itoa(ev.RepeatHours),
+		Duration:        durationText(ev.DurationSec),
+		Timestamp:       ts,
+	}
+	rendered := notifytmpl.Render(n.template(ctx, ev.EventType, checkconfig.TypeDomain), vars)
+	p := Payload{
+		Event:           ev.EventType,
+		Title:           rendered.Title,
+		Content:         rendered.Content,
+		MonitorID:       primaryID,
+		MonitorName:     primaryName,
+		MonitorType:     checkconfig.TypeDomain,
+		URL:             rootDomain,
+		DurationSec:     ev.DurationSec,
+		AlertCount:      alertCount,
+		RepeatHours:     ev.RepeatHours,
+		RootDomain:      rootDomain,
+		DomainStatus:    statusText,
+		DomainDays:      ev.DaysLeft,
+		DomainExpireAt:  expireAt,
+		DomainThreshold: ev.ThresholdDays,
+		DomainRegistrar: ev.Registrar,
+		DomainSource:    sourceText,
+		DomainError:     ev.Error,
+		RelatedMonitors: relatedText,
+		Timestamp:       ts,
+	}
+
+	// 去重 channelIDs 并滤出启用渠道。
+	seen := make(map[string]struct{}, len(channelIDs))
+	uniqIDs := make([]string, 0, len(channelIDs))
+	for _, cid := range channelIDs {
+		if cid == "" {
+			continue
+		}
+		if _, dup := seen[cid]; dup {
+			continue
+		}
+		seen[cid] = struct{}{}
+		uniqIDs = append(uniqIDs, cid)
+	}
+	active := enabledChannels(n.st.FindChannelsByIDs(ctx, uniqIDs))
+	if len(active) == 0 && len(uniqIDs) > 0 {
+		g.Log().Warningf(ctx, "根域名 %s 关联了 %d 个通知渠道,但没有一个可用(已禁用或已删除),本次 %s 通知未投递",
+			rootDomain, len(uniqIDs), ev.EventType)
+	}
+	n.dispatch(ctx, active, p)
+}
+
+func formatLocalTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.In(time.Local).Format("2006-01-02 15:04:05")
+}
+
+func expiryStatusLabel(severity string, recovered bool) string {
+	if recovered {
+		return "已恢复"
+	}
+	switch severity {
+	case alert.CertExpired:
+		return "已过期"
+	case alert.CertError:
+		return "异常"
+	case alert.CertExpiring:
+		return "即将到期"
+	default:
+		return "即将到期"
+	}
+}
+
+func domainSourceLabel(source string) string {
+	switch strings.ToLower(strings.TrimSpace(source)) {
+	case "rdap":
+		return "RDAP"
+	case "whois":
+		return "WHOIS"
+	case "manual":
+		return "手动设置"
+	default:
+		return source
+	}
 }
 
 // countDownAlerts 统计此刻仍处于报警状态的监控数,并给出模板变量 {{errorCount}} 的文本形式。
@@ -534,11 +718,50 @@ func channelBody(ch *store.Channel, p Payload) ([]byte, error) {
 		Duration:  durationText(p.DurationSec),
 		Timestamp: p.Timestamp,
 		// 证书事件变量(其余事件为空串):载荷里的数字照数字渲染,放到裸值位置也不破坏 JSON。
-		CertDays:      certDaysText(p),
-		CertNotAfter:  p.CertNotAfter,
-		CertThreshold: certThresholdText(p),
+		CertDays:       certDaysText(p),
+		CertNotAfter:   p.CertNotAfter,
+		CertNotBefore:  p.CertNotBefore,
+		CertThreshold:  certThresholdText(p),
+		CertStatus:     p.CertStatus,
+		CertIssuer:     p.CertIssuer,
+		CertSubject:    p.CertSubject,
+		CertTLSVersion: p.CertTLSVersion,
+		CertError:      p.CertError,
+		AlertCount:     intOrEmpty(p.AlertCount),
+		RepeatHours:    intOrEmpty(p.RepeatHours),
+		// 域名事件变量
+		RootDomain:      p.RootDomain,
+		DomainStatus:    p.DomainStatus,
+		DomainDays:      domainDaysText(p),
+		DomainExpireAt:  p.DomainExpireAt,
+		DomainThreshold: domainThresholdText(p),
+		DomainRegistrar: p.DomainRegistrar,
+		DomainSource:    p.DomainSource,
+		DomainError:     p.DomainError,
+		RelatedMonitors: p.RelatedMonitors,
 	}
 	return []byte(notifytmpl.RenderBody(ch.BodyTemplate, v, p.Title, p.Content)), nil
+}
+
+func intOrEmpty(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+func domainDaysText(p Payload) string {
+	if p.DomainExpireAt == "" {
+		return ""
+	}
+	return strconv.Itoa(p.DomainDays)
+}
+
+func domainThresholdText(p Payload) string {
+	if p.RootDomain == "" {
+		return ""
+	}
+	return strconv.Itoa(p.DomainThreshold)
 }
 
 // certDaysText 由载荷还原 {{certDays}} 的文本(仅证书事件有值;其余为空)。
@@ -584,8 +807,20 @@ func (n *Notifier) postOnce(ctx context.Context, url string, body []byte) error 
 }
 
 func urlOf(m *store.Monitor) string {
-	if m.Type == "http" || m.Type == "download" {
+	switch m.Type {
+	case checkconfig.TypeHTTP, checkconfig.TypeDownload:
 		return m.URL
+	case checkconfig.TypeSSL:
+		if m.Port > 0 && m.Port != 443 {
+			return fmt.Sprintf("%s:%d", m.TargetHost, m.Port)
+		}
+		return m.TargetHost
+	case checkconfig.TypeDomain:
+		if m.RootDomain != "" {
+			return m.RootDomain
+		}
+		return m.TargetHost
+	default:
+		return m.TargetHost
 	}
-	return m.TargetHost
 }

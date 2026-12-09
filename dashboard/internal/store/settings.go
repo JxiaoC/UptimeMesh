@@ -40,6 +40,38 @@ const (
 	MaxAgentOfflineNotifySeconds     = 3600
 )
 
+// 域名到期后台检查间隔(小时,用于根域名去重刷新 RDAP/WHOIS)。
+const (
+	DefaultDomainCheckIntervalHours = 12
+	MinDomainCheckIntervalHours     = 1
+	MaxDomainCheckIntervalHours     = 168
+)
+
+// NormalizeDomainCheckIntervalHours 归一化域名检查周期(小时),0/越界回落默认值。
+func NormalizeDomainCheckIntervalHours(hours int) int {
+	if hours < MinDomainCheckIntervalHours || hours > MaxDomainCheckIntervalHours {
+		return DefaultDomainCheckIntervalHours
+	}
+	return hours
+}
+
+// DomainCheckIntervalHours 读取域名到期检查间隔(小时)。
+func (s *Store) DomainCheckIntervalHours(ctx context.Context) int {
+	st, err := s.GetSettings(ctx)
+	if err != nil {
+		return DefaultDomainCheckIntervalHours
+	}
+	return NormalizeDomainCheckIntervalHours(st.DomainCheckIntervalHours)
+}
+
+// UpdateDomainCheckIntervalHours 更新域名到期检查间隔(小时,1~168)。
+func (s *Store) UpdateDomainCheckIntervalHours(ctx context.Context, hours int) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE settings SET domain_check_interval_hours=?, updated_at=? WHERE id=?`,
+		NormalizeDomainCheckIntervalHours(hours), unixSec(time.Now()), settingsID)
+	return normalizeErr(err)
+}
+
 // NormalizeAgentOfflineNotifySeconds 归一化延迟秒数:负数与越界分别收口到 0 与上限。
 func NormalizeAgentOfflineNotifySeconds(sec int) int {
 	if sec < 0 {
@@ -114,8 +146,10 @@ type Settings struct {
 	StatusStripRounds int `json:"statusStripRounds"`
 	// AgentOfflineNotifySeconds 是节点掉线推送的延迟确认秒数(0 = 立即),
 	// 读出时统一走 NormalizeAgentOfflineNotifySeconds 归一化。
-	AgentOfflineNotifySeconds int                            `json:"agentOfflineNotifySeconds"`
-	NotifyTemplates           map[string]notifytmpl.Template `json:"notifyTemplates,omitempty"`
+	AgentOfflineNotifySeconds int `json:"agentOfflineNotifySeconds"`
+	// DomainCheckIntervalHours 是根域名到期检查周期(小时,默认 12,范围 1~168)。
+	DomainCheckIntervalHours int                            `json:"domainCheckIntervalHours"`
+	NotifyTemplates          map[string]notifytmpl.Template `json:"notifyTemplates,omitempty"`
 	CreatedAt                 time.Time                      `json:"createdAt"`
 	UpdatedAt                 time.Time                      `json:"updatedAt"`
 }
@@ -136,7 +170,7 @@ func NewEnrollmentKey() (string, error) {
 
 const settingsCols = `id, enrollment_key_hash, enrollment_key, jwt_secret,
 	round_grace_seconds, result_retention_days, status_strip_rounds, agent_offline_notify_seconds,
-	notify_templates, created_at, updated_at`
+	domain_check_interval_hours, notify_templates, created_at, updated_at`
 
 func scanSettings(row interface{ Scan(...any) error }) (*Settings, error) {
 	var (
@@ -147,7 +181,7 @@ func scanSettings(row interface{ Scan(...any) error }) (*Settings, error) {
 	)
 	err := row.Scan(&st.ID, &st.EnrollmentKeyHash, &st.EnrollmentKey, &st.JWTSecret,
 		&st.RoundGraceSeconds, &st.ResultRetentionDays, &st.StatusStripRounds,
-		&st.AgentOfflineNotifySeconds, &templates, &createdAt, &updatedAt)
+		&st.AgentOfflineNotifySeconds, &st.DomainCheckIntervalHours, &templates, &createdAt, &updatedAt)
 	if err != nil {
 		return nil, normalizeErr(err)
 	}
@@ -179,10 +213,10 @@ func (s *Store) EnsureSettings(ctx context.Context) (createdKey string, err erro
 	}
 	now := unixSec(time.Now())
 	_, err = s.db.ExecContext(ctx, `INSERT INTO settings (`+settingsCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
 		settingsID, HashSecret(key), key, hex.EncodeToString(jwtSecret),
 		5, DefaultResultRetentionDays, DefaultStatusStripRounds, DefaultAgentOfflineNotifySeconds,
-		nil, now, now)
+		DefaultDomainCheckIntervalHours, nil, now, now)
 	if errors.Is(err, ErrDuplicate) {
 		return "", nil // 并发下另一实例已创建
 	}

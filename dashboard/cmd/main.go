@@ -95,6 +95,8 @@ func main() {
 	app.PushSink = sched
 	// 编辑保存 / 暂停后恢复时,让调度器立刻补一轮(不等满一个周期)。
 	app.Kicker = sched
+	// SSL/域名到期按需检测、手动到期重估与告警重置。
+	app.Expiry = sched
 	// 节点(重新)接入后补发在途任务:重启后的首轮是在"节点还没连上"时下发的,
 	// 节点随后重连回来时这一轮往往还开着,补发能把它救回成真实结果,而不是白等一个
 	// 超时后按"未下发 ⇒ 不计分母"收口(见 scheduler.AgentOnline)。
@@ -118,6 +120,12 @@ func main() {
 	sched.OnCertEvent = func(ctx context.Context, m *store.Monitor, ev alert.CertEvent, monState *store.MonitorState) {
 		n.EmitCertEvent(ctx, m, ev)
 		app.BroadcastCertEvent(m, ev, monState)
+	}
+	// 根域名到期提醒(DOMAIN_EXPIRING/DOMAIN_RENEWED):按 eTLD+1 去重后统一投递通知与浏览器推送。
+	sched.OnDomainEvent = func(ctx context.Context, rootDomain string, related []*store.Monitor,
+		ev alert.DomainEvent, st *store.RootDomainState, channelIDs []string) {
+		n.EmitDomainEvent(ctx, rootDomain, related, ev, channelIDs)
+		app.BroadcastDomainEvent(rootDomain, related, ev, st)
 	}
 	go sched.Run(ctx)
 	retention.New(st).Start(ctx)

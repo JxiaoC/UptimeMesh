@@ -79,6 +79,8 @@ export default {
     tcp: 'TCP 端口',
     push: '外部上报',
     download: '下载速度',
+    ssl: 'SSL 证书',
+    domain: '域名到期',
   },
   status: {
     // displayState 的标签文案(UP/DOWN/UNKNOWN 是协议取值,两种语言都原样显示)

@@ -77,15 +77,27 @@ const (
 	CertExpiring = "EXPIRING"
 )
 
-// CertEvent 证书提醒状态翻转事件(仅翻转时产生)。
+// CertEvent 证书提醒状态翻转/升级/重复/恢复事件。
 type CertEvent struct {
 	Type string // CERT_EXPIRING | CERT_RENEWED
-	// NotAfter 是触发翻转时观测到的证书到期时间;Days 是其距当时的剩余天数
+	// NotAfter 是触发事件时观测到的证书到期时间;Days 是其距当时的剩余天数
 	// (向下取整,可为负)。
 	NotAfter time.Time
 	Days     int
 	// ThresholdDays 是监控配置的提醒阈值(天),渲染进通知正文。
 	ThresholdDays int
+	// 以下为增强元数据与重复/升级提醒字段。
+	Severity     string
+	Issuer       string
+	Subject      string
+	NotBefore    time.Time
+	TLSVersion   string
+	VerifyError  string
+	AlertCount   int
+	RepeatHours  int
+	DurationSec  int64
+	IsRepeat     bool
+	IsEscalation bool
 }
 
 // CertDaysRemaining 证书剩余天数(**向下取整**)。notAfter 为零值时返回 0。

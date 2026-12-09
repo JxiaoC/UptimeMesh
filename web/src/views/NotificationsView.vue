@@ -57,6 +57,8 @@ const eventOptions = computed(() => [
   { value: 'AGENT_UP', label: t('notifications.event.AGENT_UP') },
   { value: 'CERT_EXPIRING', label: t('notifications.event.CERT_EXPIRING') },
   { value: 'CERT_RENEWED', label: t('notifications.event.CERT_RENEWED') },
+  { value: 'DOMAIN_EXPIRING', label: t('notifications.event.DOMAIN_EXPIRING') },
+  { value: 'DOMAIN_RENEWED', label: t('notifications.event.DOMAIN_RENEWED') },
 ])
 const statusOptions = computed(() => [
   { value: 'success', label: t('notifications.status.success') },
@@ -102,10 +104,11 @@ onMounted(async () => {
   } catch { /* 下拉保持为空 */ }
 })
 
-// 事件标签颜色:DOWN/AGENT_DOWN 红、UP/AGENT_UP 绿、TEST 灰。
-function eventTagType(event: string): 'danger' | 'success' | 'info' {
+// 事件标签颜色:DOWN/AGENT_DOWN 红、CERT_EXPIRING/DOMAIN_EXPIRING 橙、UP/AGENT_UP/CERT_RENEWED/DOMAIN_RENEWED 绿、TEST 灰。
+function eventTagType(event: string): 'danger' | 'warning' | 'success' | 'info' {
   if (event === 'DOWN' || event === 'AGENT_DOWN') return 'danger'
-  if (event === 'UP' || event === 'AGENT_UP') return 'success'
+  if (event === 'CERT_EXPIRING' || event === 'DOMAIN_EXPIRING') return 'warning'
+  if (event === 'UP' || event === 'AGENT_UP' || event === 'CERT_RENEWED' || event === 'DOMAIN_RENEWED') return 'success'
   return 'info'
 }
 

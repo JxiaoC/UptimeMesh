@@ -50,13 +50,33 @@ interface Monitor {
   invertMode?: boolean
   // ipVersion 是探测使用的 IP 协议族:auto(默认)/ ipv4 / ipv6;push 类型恒为空。
   ipVersion?: string
-  // 证书到期监控(仅 http):certCheck 开关;certState/certDays/certNotAfter 是
-  // 服务端观测结果(仅开启且有观测时给值),列表据此在监控名后挂证书标签。
+  // 证书与域名到期监控字段。
   certCheck?: boolean
   certState?: string
   certDays?: number
   certNotAfter?: string
   certExpiryDays?: number
+  certRepeatHours?: number
+  cert?: {
+    state?: string
+    daysLeft?: number
+    notAfter?: string
+    error?: string
+  }
+  domainCheck?: boolean
+  domainExpiryDays?: number
+  domainRepeatHours?: number
+  rootDomain?: string
+  domainManualExpire?: boolean
+  domainManualExpireAt?: string
+  domain?: {
+    rootDomain?: string
+    state?: string
+    daysLeft?: number
+    expireAt?: string
+    error?: string
+    manualExpire?: boolean
+  }
   assignMode?: 'selected' | 'all' | 'exclude'
   excludedAgentIds?: string[]
   assignedAgentIds: string[]
@@ -138,6 +158,117 @@ const PAUSED = '__paused__'
 const stateFilter = ref(ALL)
 // 类型筛选:同样用 ALL 表示「全部类型」;其余取值就是监控类型本身(http/ping/tcp/push/download)。
 const typeFilter = ref(ALL)
+
+// ---- 列显示选择(本地持久化,默认全部显示)----
+type ColumnKey =
+  | 'state'
+  | 'name'
+  | 'group'
+  | 'type'
+  | 'target'
+  | 'sslDays'
+  | 'domainDays'
+  | 'period'
+  | 'threshold'
+  | 'recentStatus'
+  | 'agents'
+  | 'actions'
+
+const COLUMNS_STORAGE_KEY = 'um_monitors_columns_v1'
+const ALL_COLUMN_KEYS: ColumnKey[] = [
+  'state',
+  'name',
+  'group',
+  'type',
+  'target',
+  'sslDays',
+  'domainDays',
+  'period',
+  'threshold',
+  'recentStatus',
+  'agents',
+  'actions',
+]
+const VALID_COLUMN_KEYS = new Set<ColumnKey>(ALL_COLUMN_KEYS)
+const LOCKED_COLUMNS = new Set<ColumnKey>(['name'])
+
+function loadHiddenColumns(): ColumnKey[] {
+  try {
+    const raw = localStorage.getItem(COLUMNS_STORAGE_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    const out: ColumnKey[] = []
+    for (const item of parsed) {
+      if (typeof item === 'string' && VALID_COLUMN_KEYS.has(item as ColumnKey) && !LOCKED_COLUMNS.has(item as ColumnKey)) {
+        if (!out.includes(item as ColumnKey)) out.push(item as ColumnKey)
+      }
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+function saveHiddenColumns(list: ColumnKey[]) {
+  try {
+    localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(list))
+  } catch {
+    /* 隐私模式或存储配额不足时降级为仅内存态 */
+  }
+}
+
+const hiddenColumns = ref<ColumnKey[]>(loadHiddenColumns())
+const hiddenColumnSet = computed(() => new Set<ColumnKey>(hiddenColumns.value))
+
+const allColumns = computed<{ key: ColumnKey; label: string; locked: boolean }[]>(() => [
+  { key: 'state', label: t('monitors.columnState'), locked: false },
+  { key: 'name', label: t('monitors.columnName'), locked: true },
+  { key: 'group', label: t('monitors.columnGroup'), locked: false },
+  { key: 'type', label: t('monitors.columnType'), locked: false },
+  { key: 'target', label: t('monitors.columnTarget'), locked: false },
+  { key: 'sslDays', label: t('monitors.columnSslDays'), locked: false },
+  { key: 'domainDays', label: t('monitors.columnDomainDays'), locked: false },
+  { key: 'period', label: t('monitors.columnPeriod'), locked: false },
+  { key: 'threshold', label: t('monitors.columnThreshold'), locked: false },
+  { key: 'recentStatus', label: t('monitors.columnRecentStatus'), locked: false },
+  { key: 'agents', label: t('monitors.columnAgents'), locked: false },
+  { key: 'actions', label: t('monitors.columnActions'), locked: false },
+])
+
+const hiddenColumnCount = computed(() => hiddenColumns.value.length)
+const visibleColumnCount = computed(() => allColumns.value.length - hiddenColumnCount.value)
+
+function isColVisible(key: ColumnKey): boolean {
+  return LOCKED_COLUMNS.has(key) || !hiddenColumnSet.value.has(key)
+}
+
+function setColVisible(key: ColumnKey, visible: boolean) {
+  if (LOCKED_COLUMNS.has(key)) return
+  const next = visible
+    ? hiddenColumns.value.filter((k) => k !== key)
+    : (hiddenColumnSet.value.has(key) ? hiddenColumns.value : [...hiddenColumns.value, key])
+  hiddenColumns.value = next
+  saveHiddenColumns(next)
+  void nextTick(() => {
+    measureStripHeader()
+    tableRef.value?.doLayout?.()
+  })
+}
+
+function onToggleCol(key: ColumnKey, val: string | number | boolean) {
+  setColVisible(key, Boolean(val))
+}
+
+function resetColumns() {
+  if (!hiddenColumns.value.length) return
+  hiddenColumns.value = []
+  saveHiddenColumns([])
+  void nextTick(() => {
+    measureStripHeader()
+    tableRef.value?.doLayout?.()
+  })
+}
 // 类型下拉的选项:用后端契约值当 value,文案按当前语言给 → computed(切语言即时生效)。
 const typeOptions = computed(() => [
   { value: 'http', label: t('type.http') },
@@ -145,6 +276,8 @@ const typeOptions = computed(() => [
   { value: 'tcp', label: t('type.tcp') },
   { value: 'push', label: t('type.push') },
   { value: 'download', label: t('type.download') },
+  { value: 'ssl', label: t('type.ssl') },
+  { value: 'domain', label: t('type.domain') },
 ])
 const groups = computed(() =>
   Array.from(new Set(monitors.value.map((m) => m.group).filter((g): g is string => !!g))).sort(),
@@ -560,21 +693,27 @@ function upsertMonitors(rows: MonitorRow[]) {
   upsertAlertMonitors(rows)
 }
 
-// CertFlipPush 是 cert_flipped 推送的载荷(与 webhub.CertFlippedData 同构)。
+// CertFlipPush / DomainFlipPush 是证书与根域名到期提醒推送载荷。
 interface CertFlipPush {
   monitorId: string
   certState?: string
   certDays?: number
   certNotAfter?: string
   certThreshold?: number
+  error?: string
+  event?: string
+}
+interface DomainFlipPush {
+  rootDomain: string
+  monitorIds?: string[]
+  state?: string
+  daysLeft?: number
+  expireAt?: string
+  error?: string
+  manualExpire?: boolean
   event?: string
 }
 
-// applyCertFlip 把证书翻转落到那一行:证书字段属于"配置行"里的展示字段
-// (与 monitor_changed 的一行同源),而 monitors 是 shallowRef + markRaw(见顶部说明),
-// 就地改字段不会触发渲染 —— 因此换一个**新行对象**并换数组。
-// 证书翻转是**边沿触发**的(跨过阈值才发一次),不像轮次定稿那样每轮都来,
-// 所以这里整表重渲染一次是可接受的;仅当确实命中该行时才换数组,免得白渲染。
 function applyCertFlip(push: CertFlipPush) {
   let changed = false
   monitors.value = monitors.value.map((m) => {
@@ -586,6 +725,35 @@ function applyCertFlip(push: CertFlipPush) {
       certDays: push.certDays,
       certNotAfter: push.certNotAfter,
       certExpiryDays: push.certThreshold ?? m.certExpiryDays,
+      cert: {
+        ...(m.cert || {}),
+        state: push.certState,
+        daysLeft: push.certDays,
+        notAfter: push.certNotAfter,
+        error: push.error,
+      },
+    })
+  })
+  if (changed) void nextTick(() => tableRef.value?.doLayout?.())
+}
+
+function applyDomainFlip(push: DomainFlipPush) {
+  const idSet = new Set(push.monitorIds || [])
+  let changed = false
+  monitors.value = monitors.value.map((m) => {
+    if (!idSet.has(m.id) && m.rootDomain !== push.rootDomain) return m
+    changed = true
+    return markRaw({
+      ...m,
+      domain: {
+        ...(m.domain || {}),
+        rootDomain: push.rootDomain,
+        state: push.state,
+        daysLeft: push.daysLeft,
+        expireAt: push.expireAt,
+        error: push.error,
+        manualExpire: push.manualExpire,
+      },
     })
   })
   if (changed) void nextTick(() => tableRef.value?.doLayout?.())
@@ -699,6 +867,7 @@ onMounted(() => {
     // (certState/certDays/certNotAfter 属于"配置行"里的展示字段,随 monitor_changed 一起换行),
     // 列表页的证书标签随之出现/消失,不必等下一次配置对齐。
     onRealtime('cert_flipped', (d) => applyCertFlip(d as CertFlipPush)),
+    onRealtime('domain_flipped', (d) => applyDomainFlip(d as DomainFlipPush)),
     // 状态条快照(应答本页的请求,分块到达):一块一块地落,页面上的色块随之长出来。
     onRealtime('monitor_strips', (d) => applyStrips(d as StripsData)),
   ]
@@ -781,24 +950,148 @@ const agentRegion = (id: string) => agentRegions.value[id] || ''
 function targetText(row: Monitor): string {
   if (row.type === 'http' || row.type === 'download') return `${row.method} ${row.url}`
   if (row.type === 'tcp') return `${row.targetHost}:${row.port}`
+  if (row.type === 'ssl') return row.port && row.port !== 443 ? `${row.targetHost}:${row.port}` : (row.targetHost || '')
+  if (row.type === 'domain') return row.rootDomain || row.targetHost || ''
   if (row.type === 'push') return row.pushUrl || t('type.push')
   return row.targetHost || ''
 }
 
-// certTagText 监控名后的证书标签文本(仅证书即将到期/已过期时返回非空):
-// 剩余天数 >= 阈值时不显示(与「非 auto 才显示 IP 版本标签」同款克制,不占位不加噪)。
-function certTagText(row: Monitor): string {
-  if (!row.certCheck || row.certState !== 'EXPIRING') return ''
-  const days = row.certDays ?? 0
-  return days < 0 ? t('monitors.certTagExpired') : t('monitors.certTag', { days })
+function formatPeriod(sec: number): string {
+  if (sec >= 3600 && sec % 3600 === 0) return t('monitors.periodHours', { n: sec / 3600 })
+  if (sec >= 60 && sec % 60 === 0 && sec >= 600) return t('monitors.periodMinutes', { n: sec / 60 })
+  return `${sec}s`
 }
 
-// certTagTip 证书标签的悬停说明(到期时间与阈值)。
-function certTagTip(row: Monitor): string {
-  const days = row.certDays ?? 0
-  const notAfter = row.certNotAfter || ''
-  if (days < 0) return t('monitors.certTagTipExpired', { notAfter })
-  return t('monitors.certTagTip', { days, notAfter, threshold: row.certExpiryDays ?? 0 })
+// 证书标签:所有类型在 EXPIRING/EXPIRED/ERROR 时展示;独立 ssl 类型在 OK 时也展示淡色倒计时。
+function certBadge(row: Monitor): { text: string; tip: string; type: 'danger' | 'warning' | 'success' } | null {
+  if (!row.certCheck) return null
+  const st = row.cert?.state || row.certState || ''
+  if (!st) return null
+  const days = row.cert?.daysLeft ?? row.certDays ?? 0
+  const notAfter = row.cert?.notAfter || row.certNotAfter || ''
+  const err = row.cert?.error || ''
+  if (st === 'EXPIRED' || (st === 'EXPIRING' && days < 0)) {
+    return { type: 'danger', text: t('monitors.certTagExpired'), tip: t('monitors.certTagTipExpired', { notAfter }) }
+  }
+  if (st === 'ERROR') {
+    return { type: 'danger', text: t('monitors.certTagError'), tip: t('monitors.certTagTipError', { error: err }) }
+  }
+  if (st === 'EXPIRING') {
+    return { type: 'warning', text: t('monitors.certTag', { days }), tip: t('monitors.certTagTip', { days, notAfter, threshold: row.certExpiryDays ?? 7 }) }
+  }
+  if (st === 'OK' && row.type === 'ssl') {
+    return { type: 'success', text: t('monitors.certTag', { days }), tip: t('monitors.certTagTip', { days, notAfter, threshold: row.certExpiryDays ?? 7 }) }
+  }
+  return null
+}
+
+// 域名到期标签:所有类型在 EXPIRING/EXPIRED/ERROR 时展示;独立 domain 类型在 OK 时也展示淡色倒计时。
+function domainBadge(row: Monitor): { text: string; tip: string; type: 'danger' | 'warning' | 'success' } | null {
+  if (!row.domainCheck && row.type !== 'domain') return null
+  const d = row.domain
+  if (!d || !d.state) return null
+  const root = d.rootDomain || row.rootDomain || ''
+  const days = d.daysLeft ?? 0
+  const expireAt = d.expireAt || ''
+  if (d.state === 'EXPIRED') {
+    return { type: 'danger', text: t('monitors.domainTagExpired'), tip: t('monitors.domainTagTipExpired', { root, expireAt }) }
+  }
+  if (d.state === 'ERROR') {
+    return { type: 'danger', text: t('monitors.domainTagError'), tip: t('monitors.domainTagTipError', { root, error: d.error || '' }) }
+  }
+  if (d.state === 'EXPIRING') {
+    return { type: 'warning', text: t('monitors.domainTag', { days }), tip: t('monitors.domainTagTip', { root, days, expireAt, threshold: row.domainExpiryDays ?? 30 }) }
+  }
+  if (d.state === 'OK' && row.type === 'domain') {
+    return { type: 'success', text: t('monitors.domainTag', { days }), tip: t('monitors.domainTagTip', { root, days, expireAt, threshold: row.domainExpiryDays ?? 30 }) }
+  }
+  return null
+}
+
+interface ExpiryCellView {
+  kind: 'none' | 'pending' | 'tag'
+  type?: 'success' | 'warning' | 'danger'
+  text?: string
+  tip?: string
+}
+
+// SSL 到期天数列单元格渲染口径:
+// 未开启显示「—」,已开启未采样显示「待检测」,其余按状态(异常/已过期/即将到期/正常)着色并给完整日期悬停提示。
+function sslCell(row: Monitor): ExpiryCellView {
+  if (!row.certCheck) return { kind: 'none' }
+  const st = row.cert?.state || row.certState || ''
+  const notAfter = row.cert?.notAfter || row.certNotAfter || ''
+  const days = row.cert?.daysLeft ?? row.certDays
+  const err = row.cert?.error || ''
+  if (!st && !notAfter && !err) return { kind: 'pending' }
+  if (st === 'ERROR') {
+    return { kind: 'tag', type: 'danger', text: t('monitors.expiryError'), tip: t('monitors.certTagTipError', { error: err }) }
+  }
+  if (st === 'EXPIRED' || (typeof days === 'number' && days < 0 && !!notAfter)) {
+    const text = typeof days === 'number' && days < 0
+      ? t('monitors.expiryExpiredDays', { days: Math.abs(days) })
+      : t('monitors.expiryExpired')
+    return { kind: 'tag', type: 'danger', text, tip: t('monitors.certTagTipExpired', { notAfter }) }
+  }
+  const safeDays = days ?? 0
+  const tip = t('monitors.certTagTip', { days: safeDays, notAfter, threshold: row.certExpiryDays ?? 7 })
+  if (st === 'EXPIRING') {
+    return { kind: 'tag', type: 'warning', text: t('monitors.expiryDaysValue', { days: safeDays }), tip }
+  }
+  return { kind: 'tag', type: 'success', text: t('monitors.expiryDaysValue', { days: safeDays }), tip }
+}
+
+// 域名到期天数列单元格渲染口径(与 SSL 列同构)。
+function domainCell(row: Monitor): ExpiryCellView {
+  if (!row.domainCheck && row.type !== 'domain') return { kind: 'none' }
+  const d = row.domain
+  const root = d?.rootDomain || row.rootDomain || ''
+  const st = d?.state || ''
+  const expireAt = d?.expireAt || ''
+  const days = d?.daysLeft
+  const err = d?.error || ''
+  if (!st && !expireAt && !err) return { kind: 'pending' }
+  if (st === 'ERROR') {
+    return { kind: 'tag', type: 'danger', text: t('monitors.expiryError'), tip: t('monitors.domainTagTipError', { root, error: err }) }
+  }
+  if (st === 'EXPIRED' || (typeof days === 'number' && days < 0 && !!expireAt)) {
+    const text = typeof days === 'number' && days < 0
+      ? t('monitors.expiryExpiredDays', { days: Math.abs(days) })
+      : t('monitors.expiryExpired')
+    return { kind: 'tag', type: 'danger', text, tip: t('monitors.domainTagTipExpired', { root, expireAt }) }
+  }
+  const safeDays = days ?? 0
+  const tip = t('monitors.domainTagTip', { root, days: safeDays, expireAt, threshold: row.domainExpiryDays ?? 30 })
+  if (st === 'EXPIRING') {
+    return { kind: 'tag', type: 'warning', text: t('monitors.expiryDaysValue', { days: safeDays }), tip }
+  }
+  return { kind: 'tag', type: 'success', text: t('monitors.expiryDaysValue', { days: safeDays }), tip }
+}
+
+function sslSortKey(row: Monitor): number {
+  if (!row.certCheck) return Number.POSITIVE_INFINITY
+  const st = row.cert?.state || row.certState || ''
+  const notAfter = row.cert?.notAfter || row.certNotAfter || ''
+  const days = row.cert?.daysLeft ?? row.certDays
+  if (notAfter && typeof days === 'number') return days
+  if (st === 'ERROR') return Number.MAX_SAFE_INTEGER - 1
+  return Number.POSITIVE_INFINITY
+}
+
+function domainSortKey(row: Monitor): number {
+  if (!row.domainCheck && row.type !== 'domain') return Number.POSITIVE_INFINITY
+  const d = row.domain
+  if (d?.expireAt && typeof d.daysLeft === 'number') return d.daysLeft
+  if (d?.state === 'ERROR') return Number.MAX_SAFE_INTEGER - 1
+  return Number.POSITIVE_INFINITY
+}
+
+function sortSslDays(a: Monitor, b: Monitor): number {
+  return sslSortKey(a) - sslSortKey(b)
+}
+
+function sortDomainDays(a: Monitor, b: Monitor): number {
+  return domainSortKey(a) - domainSortKey(b)
 }
 
 // refresh 手动刷新:配置整表拉一次,色块也要重新要一次(用户点"刷新"就是想要
@@ -975,6 +1268,42 @@ async function bulkRemove() {
             <el-option v-for="opt in typeOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
         </div>
+        <el-popover placement="bottom-end" :width="220" trigger="click">
+          <template #reference>
+            <el-button class="col-picker-btn">
+              <UmIcon name="settings" :size="14" />
+              <span>{{ t('monitors.columnsButton') }}</span>
+              <span v-if="hiddenColumnCount > 0" class="col-picker-badge um-tabular">
+                {{ visibleColumnCount }}/{{ allColumns.length }}
+              </span>
+            </el-button>
+          </template>
+          <div class="col-picker-pop">
+            <div class="col-picker-head">
+              <span>{{ t('monitors.columnsTitle') }}</span>
+              <el-button
+                link
+                type="primary"
+                size="small"
+                :disabled="hiddenColumnCount === 0"
+                @click="resetColumns"
+              >
+                {{ t('monitors.columnsReset') }}
+              </el-button>
+            </div>
+            <div class="col-picker-list">
+              <el-checkbox
+                v-for="col in allColumns"
+                :key="col.key"
+                :model-value="isColVisible(col.key)"
+                :disabled="col.locked"
+                @update:model-value="onToggleCol(col.key, $event)"
+              >
+                {{ col.label }}
+              </el-checkbox>
+            </div>
+          </div>
+        </el-popover>
       </div>
 
       <div class="bulk-bar" :class="{ 'has-selection': selectedIds.length > 0 }">
@@ -1038,15 +1367,15 @@ async function bulkRemove() {
         :empty-text="emptyText"
         @selection-change="onSelectionChange"
       >
-        <el-table-column type="selection" width="42" :reserve-selection="true" />
-        <el-table-column :label="t('monitors.columnState')" width="124">
+        <el-table-column key="col-selection" type="selection" width="42" :reserve-selection="true" />
+        <el-table-column v-if="isColVisible('state')" key="col-state" :label="t('monitors.columnState')" width="124">
         <template #default="{ row }">
           <!-- 状态标签自己做叶子组件:插槽里只读稳定的 id/type,实时状态由组件内部查 live 表,
                这样"某行状态变了"不会连累整张表重渲染(见脚本顶部说明)。 -->
           <MonitorStateTag :live="live" :monitor-id="row.id" :monitor-type="row.type" />
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnName')" min-width="130" show-overflow-tooltip>
+      <el-table-column v-if="isColVisible('name')" key="col-name" :label="t('monitors.columnName')" min-width="130" show-overflow-tooltip>
         <template #default="{ row }">
           <!-- 监控名点开详情弹窗(不再跳 /monitors/:id 独立页):列表里来回看几个监控时,
                跳页会把列表整页换掉、回来还得等恢复;弹窗读完关掉,位置与筛选原样还在。
@@ -1059,21 +1388,26 @@ async function bulkRemove() {
           >
             {{ row.name }}
           </a>
-          <!-- 证书即将到期/已过期时在名字后挂一个警示标签(正常时不显示,不占位)。 -->
-          <el-tooltip v-if="certTagText(row)" :content="certTagTip(row)" placement="top">
-            <el-tag size="small" type="danger" effect="light" class="cert-tag">
-              {{ certTagText(row) }}
+          <!-- 证书与域名到期标签 -->
+          <el-tooltip v-if="certBadge(row)" :content="certBadge(row)!.tip" placement="top">
+            <el-tag size="small" :type="certBadge(row)!.type" effect="light" class="cert-tag">
+              {{ certBadge(row)!.text }}
+            </el-tag>
+          </el-tooltip>
+          <el-tooltip v-if="domainBadge(row)" :content="domainBadge(row)!.tip" placement="top">
+            <el-tag size="small" :type="domainBadge(row)!.type" effect="light" class="cert-tag">
+              {{ domainBadge(row)!.text }}
             </el-tag>
           </el-tooltip>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnGroup')" width="110" show-overflow-tooltip>
+      <el-table-column v-if="isColVisible('group')" key="col-group" :label="t('monitors.columnGroup')" width="110" show-overflow-tooltip>
         <template #default="{ row }">
           <el-tag v-if="row.group" size="small" type="info">{{ row.group }}</el-tag>
           <span v-else class="muted">{{ t('common.ungrouped') }}</span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnType')" width="110">
+      <el-table-column v-if="isColVisible('type')" key="col-type" :label="t('monitors.columnType')" width="110">
         <template #default="{ row }">
           <!-- 最多同时出现三个标签(类型 + 反转 + IP 协议族),始终同一行、各自不折行:
                el-tag 没有 white-space:nowrap,列窄的时候"反转"两个字会在卡片里竖着断行。
@@ -1095,17 +1429,61 @@ async function bulkRemove() {
           </div>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnTarget')" min-width="140" show-overflow-tooltip>
+      <el-table-column v-if="isColVisible('target')" key="col-target" :label="t('monitors.columnTarget')" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
           <span class="target-cell um-mono">{{ targetText(row) }}</span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnPeriod')" width="78">
+      <el-table-column
+        v-if="isColVisible('sslDays')"
+        key="col-sslDays"
+        :label="t('monitors.columnSslDays')"
+        width="148"
+        sortable
+        :sort-method="sortSslDays"
+      >
         <template #default="{ row }">
-          <span class="period-cell um-tabular">{{ row.period }}s</span>
+          <template v-if="sslCell(row).kind === 'tag'">
+            <el-tooltip :content="sslCell(row).tip" placement="top">
+              <el-tag size="small" :type="sslCell(row).type" effect="light" class="um-tabular">
+                {{ sslCell(row).text }}
+              </el-tag>
+            </el-tooltip>
+          </template>
+          <span v-else-if="sslCell(row).kind === 'pending'" class="expiry-pending">
+            {{ t('monitors.expiryPending') }}
+          </span>
+          <span v-else class="muted">{{ t('common.none') }}</span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnThreshold')" width="154">
+      <el-table-column
+        v-if="isColVisible('domainDays')"
+        key="col-domainDays"
+        :label="t('monitors.columnDomainDays')"
+        width="148"
+        sortable
+        :sort-method="sortDomainDays"
+      >
+        <template #default="{ row }">
+          <template v-if="domainCell(row).kind === 'tag'">
+            <el-tooltip :content="domainCell(row).tip" placement="top">
+              <el-tag size="small" :type="domainCell(row).type" effect="light" class="um-tabular">
+                {{ domainCell(row).text }}
+              </el-tag>
+            </el-tooltip>
+          </template>
+          <span v-else-if="domainCell(row).kind === 'pending'" class="expiry-pending">
+            {{ t('monitors.expiryPending') }}
+          </span>
+          <span v-else class="muted">{{ t('common.none') }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="isColVisible('period')" key="col-period" :label="t('monitors.columnPeriod')" width="78">
+        <template #default="{ row }">
+          <span class="period-cell um-tabular">{{ formatPeriod(row.period) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="isColVisible('threshold')" key="col-threshold" :label="t('monitors.columnThreshold')" width="154">
         <template #default="{ row }">
           <span class="threshold-cell um-tabular">
             <!-- 下载速度监控的阈值是速度:数值后面跟单位(KB/s | MB/s)而不是 %。 -->
@@ -1125,7 +1503,7 @@ async function bulkRemove() {
           </span>
         </template>
       </el-table-column>
-      <el-table-column :label="t('monitors.columnRecentStatus')" :width="stripColumnWidth">
+      <el-table-column v-if="isColVisible('recentStatus')" key="col-recentStatus" :label="t('monitors.columnRecentStatus')" :width="stripColumnWidth">
         <template #header>
           <span class="strip-head">
             {{ t('monitors.columnRecentStatus') }}
@@ -1153,7 +1531,7 @@ async function bulkRemove() {
            就是"最多 220px"的唯一落实方式 —— 用 min-width 的话,表格还有富余空间时
            这一列会跟着弹性列一起变宽,宽度不封顶(指派节点多的时候整列能吃掉半张表)。
            放不下的内容照旧由 show-overflow-tooltip 悬停看全。 -->
-      <el-table-column :label="t('monitors.columnAgents')" width="220" show-overflow-tooltip>
+      <el-table-column v-if="isColVisible('agents')" key="col-agents" :label="t('monitors.columnAgents')" width="220" show-overflow-tooltip>
         <template #default="{ row }">
           <template v-if="row.assignMode === 'all'">
             <el-tag size="small" type="warning">{{ t('monitors.allAgents') }}</el-tag>
@@ -1200,6 +1578,8 @@ async function bulkRemove() {
            —— 实测英文文案更宽(Edit / Copy / Pause / Delete),230px 会把最后一个按钮挤到
            第二行(见 .scratch/monitor-copy/verify-copy.mjs 的实测列宽)。 -->
       <el-table-column
+        v-if="isColVisible('actions')"
+        key="col-actions"
         :label="t('monitors.columnActions')"
         width="306"
         class-name="col-actions"
@@ -1254,6 +1634,56 @@ async function bulkRemove() {
 }
 .filter-type {
   width: 148px;
+}
+
+.col-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.col-picker-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--el-color-primary);
+  background: rgba(59, 130, 246, 0.1);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.col-picker-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.col-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--um-text-strong);
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--um-border-subtle);
+}
+
+.col-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.col-picker-list :deep(.el-checkbox) {
+  height: 28px;
+  margin-right: 0;
+}
+
+.expiry-pending {
+  font-size: 12px;
+  color: var(--um-text-faint);
 }
 
 .bulk-bar {

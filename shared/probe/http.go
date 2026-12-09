@@ -2,12 +2,16 @@ package probe
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -180,6 +184,24 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 	resp, err := client.Do(req)
 	latency := float64(time.Since(start).Nanoseconds()) / 1e6
 	if err != nil {
+		// HTTPS 因证书过期/链不可信等 TLS 错误失败时,尝试用限时兜底 TLS 握手抓出证书元数据,
+		// 让 Dashboard 侧仍能展示证书详情并触发 EXPIRED/ERROR 提醒(同时保持本次 HTTP 探测失败)。
+		if strings.EqualFold(req.URL.Scheme, "https") && connectAddr == "" && isTLSError(err) {
+			if info := fallbackHTTPSCert(callCtx, req.URL, cfg.IPVersion, cfg.AllowInsecureTLS); info != nil {
+				return &httpRun{
+					Result: &protocol.ProbeResultPayload{
+						OK:               false,
+						LatencyMs:        latency,
+						Error:            err.Error(),
+						StartedAtUnix:    start.Unix(),
+						FinishedAtUnix:   time.Now().Unix(),
+						CertNotAfterUnix: info.NotAfterUnix,
+						Cert:             info,
+					},
+					Detail: detail,
+				}, nil
+			}
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
@@ -211,6 +233,7 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 		detail.BodyBytes = int64(len(raw2))
 		detail.BodyExcerpt, detail.BodyTruncated, detail.BodyNote = bodyExcerpt(raw2, resp.Header.Get("Content-Type"))
 	}
+	certInfo := ExtractCertInfo(resp.TLS, "")
 	return &httpRun{
 		Result: &protocol.ProbeResultPayload{
 			OK:             ok,
@@ -222,9 +245,60 @@ func runHTTP(ctx context.Context, raw json.RawMessage, capture bool) (*httpRun, 
 			// 证书到期时间(0 = 没观测到:明文 HTTP / TLS 失败 / 连接是复用的旧握手)。
 			// 取最终响应所属连接的叶子证书 —— 跟随重定向后就是"最终落在哪"那张。
 			CertNotAfterUnix: certNotAfterUnix(resp),
+			Cert:             certInfo,
 		},
 		Detail: detail,
 	}, nil
+}
+
+// isTLSError 判断错误是否由 TLS/x509 证书校验失败引起。
+func isTLSError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var certInvalid x509.CertificateInvalidError
+	var unknownAuth x509.UnknownAuthorityError
+	var hostErr x509.HostnameError
+	var recErr tls.RecordHeaderError
+	if errors.As(err, &certInvalid) || errors.As(err, &unknownAuth) ||
+		errors.As(err, &hostErr) || errors.As(err, &recErr) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "x509:") || strings.Contains(lower, "tls:") ||
+		strings.Contains(lower, "certificate")
+}
+
+// fallbackHTTPSCert 在 HTTPS 请求因 TLS 校验失败时,用不超过 3 秒的预算补采证书元数据。
+func fallbackHTTPSCert(ctx context.Context, u *url.URL, ipVersion string, allowInsecure bool) *protocol.CertInfo {
+	if u == nil {
+		return nil
+	}
+	host := u.Hostname()
+	if host == "" {
+		return nil
+	}
+	port := 443
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
+			port = n
+		}
+	}
+	budget := 3 * time.Second
+	if dl, ok := ctx.Deadline(); ok {
+		rem := time.Until(dl)
+		if rem <= 200*time.Millisecond {
+			return nil
+		}
+		if rem < budget {
+			budget = rem
+		}
+	}
+	info, err := CheckSSL(ctx, host, port, ipVersion, budget, allowInsecure, nil)
+	if err != nil {
+		return nil
+	}
+	return info
 }
 
 // certNotAfterUnix 返回该响应所建连接上的 TLS 证书到期时间(Unix 秒);没有可用证书

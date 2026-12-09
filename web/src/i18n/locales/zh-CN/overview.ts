@@ -29,5 +29,22 @@ export default {
     // 下载速度监控的卡片:第 4 格展示最近一轮的平均速度(单位随监控配置)。
     lastSpeed: '最新速度',
     lastLatency: '最新延时',
+    // 即将到期的 SSL 证书与域名列表(总览页双栏卡片)。
+    expiringSslTitle: '即将到期的 SSL 证书',
+    expiringDomainTitle: '即将到期的域名',
+    expiringSslEmpty: '暂无即将到期或已过期的 SSL 证书',
+    expiringDomainEmpty: '暂无即将到期或已过期的域名',
+    columnExpireAt: '到期时间',
+    columnDaysLeft: '剩余天数',
+    columnDomain: '域名',
+    daysLeftTag: '剩 {days} 天',
+    expiredTag: '已过期',
+    expiredDaysTag: '已过期 {days} 天',
+    linkedMonitors: '{count} 个监控',
+    manualTag: '手动',
+    sslTooltipIssuer: '颁发者：{issuer}',
+    domainTooltipRegistrar: '注册商：{registrar}',
+    domainTooltipMonitors: '关联监控：{names}',
+    expiringCount: '{count} 项',
   },
 }

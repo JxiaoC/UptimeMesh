@@ -14,6 +14,10 @@ const (
 	// TypeDownload 是下载速度监控:URL 指向一个文件,Agent 完整下载一遍并测速,
 	// 判定由 Dashboard 侧按「下载速度阈值」做(见 .scratch/download-speed-monitor/spec.md)。
 	TypeDownload = "download"
+	// TypeSSL 是独立 SSL 证书到期监控:与目标建立 TLS 连接并校验叶子证书与链。
+	TypeSSL = "ssl"
+	// TypeDomain 是独立域名到期监控:通过 RDAP(主)与 WHOIS(备)查询根域名到期时间。
+	TypeDomain = "domain"
 )
 
 // 下载速度单位。速度在整个系统里统一以 KB/s 存储与比较(Agent 也只回传 KB/s),
@@ -148,13 +152,33 @@ type Ping struct {
 }
 
 // TCP 探测配置:与目标建立 TCP 连接即算成功(不做任何应用层交互)。
-// 语义与 UptimeKuma 的「TCP Port」一致。
+// 语义与 UptimeKuma 的「TCP Port」一致。可选附加 SSL 证书探测(CheckSSL)。
 type TCP struct {
 	Host           string `json:"host"`
 	Port           int    `json:"port"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
 	// IPVersion 见 IPVersionXxx:ipv4/ipv6 时只用该族建连。
 	IPVersion string `json:"ip_version,omitempty"`
+	// CheckSSL 是否在 TCP 建连成功后额外执行 TLS 握手以采集证书信息。
+	CheckSSL bool `json:"check_ssl,omitempty"`
+	// AllowInsecureTLS 附加 SSL 探测时是否跳过证书链与主机名校验。
+	AllowInsecureTLS bool `json:"allow_insecure_tls,omitempty"`
+}
+
+// SSL 独立 SSL 证书探测配置。
+type SSL struct {
+	Host             string `json:"host"`
+	Port             int    `json:"port,omitempty"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
+	AllowInsecureTLS bool   `json:"allow_insecure_tls,omitempty"`
+	IPVersion        string `json:"ip_version,omitempty"`
+}
+
+// Domain 独立域名到期探测配置(RDAP 优先,WHOIS 兜底)。
+type Domain struct {
+	Domain         string `json:"domain"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	IPVersion      string `json:"ip_version,omitempty"`
 }
 
 // Download 下载速度监控的探测配置:请求侧参数与 HTTP 完全相同(方法/请求头/请求体/

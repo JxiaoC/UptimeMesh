@@ -18,6 +18,14 @@ import (
 // 周期 × 连续轮数 决定(见 CONTEXT.md「外部上报(Push)」)。
 const PushThreshold = 100
 
+// 证书与域名到期监控默认参数。
+const (
+	DefaultCertExpiryDays    = 7
+	DefaultCertRepeatHours   = 24
+	DefaultDomainExpiryDays  = 30
+	DefaultDomainRepeatHours = 24
+)
+
 // Monitor(监控)是核心配置记录,定义见 CONTEXT.md。
 // HTTP 探测参数平铺存储;PING 用 TargetHost;TCP 用 TargetHost + Port;
 // download(下载速度监控)用 URL 等请求侧参数 + Threshold/SpeedUnit。
@@ -48,12 +56,19 @@ type Monitor struct {
 	ExpectContains    []string `json:"expectContains,omitempty"`
 	ExpectNotContains []string `json:"expectNotContains,omitempty"`
 	AllowInsecureTLS  bool     `json:"allowInsecureTLS,omitempty"`
-	// CertCheck 是 HTTP(S) 监控的证书到期监控开关(默认勾选);
-	// CertExpiryDays 是提醒阈值(天)。二者仅对 type == http 生效:其余类型在
-	// API 校验里被归一化为 false / 0(与 push 清空 ipVersion 同款,不留假配置)。
-	// 判定与通知见 internal/alert.ApplyCert 与 internal/notifier.EmitCertEvent。
-	CertCheck      bool `json:"certCheck,omitempty"`
-	CertExpiryDays int  `json:"certExpiryDays,omitempty"`
+	// CertCheck 是 SSL 证书到期监控开关(http / ssl / download / tcp 生效);
+	// CertExpiryDays 是提前提醒阈值(天,默认 7);CertRepeatHours 是异常持续期间的重复提醒间隔(小时,0 = 仅状态变化时提醒)。
+	CertCheck       bool `json:"certCheck,omitempty"`
+	CertExpiryDays  int  `json:"certExpiryDays,omitempty"`
+	CertRepeatHours int  `json:"certRepeatHours,omitempty"`
+	// DomainCheck 是域名到期监控开关(domain 类型强制开启;http / download / tcp / ping / ssl 可选附加)。
+	// RootDomain 为规范化后的 eTLD+1 根域名,用于跨监控去重查询与去重告警。
+	DomainCheck          bool      `json:"domainCheck,omitempty"`
+	DomainExpiryDays     int       `json:"domainExpiryDays,omitempty"`
+	DomainRepeatHours    int       `json:"domainRepeatHours,omitempty"`
+	RootDomain           string    `json:"rootDomain,omitempty"`
+	DomainManualExpire   bool      `json:"domainManualExpire,omitempty"`
+	DomainManualExpireAt time.Time `json:"domainManualExpireAt,omitempty"`
 	// InvertMode 反转模式:探测判定取反——探测失败算正常、探测成功算故障
 	// (UptimeKuma Upside Down Mode 语义)。只作用于判定层,本次成功率与告警
 	// 口径不变;语义与边界见 .scratch/invert-mode/spec.md。
@@ -110,22 +125,28 @@ const (
 const monitorCols = `id, type, name, group_name, enabled, period, timeout, threshold,
 	consecutive, url, method, headers, body, expect_status_specs, expect_status_codes,
 	expect_contains, expect_not_contains, allow_insecure_tls, cert_check, cert_expiry_days,
+	cert_repeat_hours, domain_check, domain_expiry_days, domain_repeat_hours, root_domain,
+	domain_manual_expire, domain_manual_expire_at,
 	invert_mode, ip_version, json_path, json_path_operator, json_assert_expect, target_host, port,
 	speed_unit, push_token, last_push_at, assign_mode, assigned_agent_ids, excluded_agent_ids,
 	channel_ids, created_at, updated_at`
 
 func scanMonitor(row interface{ Scan(...any) error }) (*Monitor, error) {
 	var (
-		m                                            Monitor
-		headers, specs, codes, contains, notContains sql.NullString
-		assigned, excluded, channels                 sql.NullString
-		enabled, insecure, invert, certCheck         bool
-		lastPushAt, certExpiryDays                   int64
-		createdAt, updatedAt                         int64
+		m                                                        Monitor
+		headers, specs, codes, contains, notContains             sql.NullString
+		assigned, excluded, channels                             sql.NullString
+		enabled, insecure, invert, certCheck                     bool
+		domainCheck, domainManualExpire                          bool
+		lastPushAt, certExpiryDays, certRepeatHours              int64
+		domainExpiryDays, domainRepeatHours, domainManualExpUnix int64
+		createdAt, updatedAt                                     int64
 	)
 	err := row.Scan(&m.ID, &m.Type, &m.Name, &m.Group, &enabled, &m.Period, &m.Timeout,
 		&m.Threshold, &m.Consecutive, &m.URL, &m.Method, &headers, &m.Body,
 		&specs, &codes, &contains, &notContains, &insecure, &certCheck, &certExpiryDays,
+		&certRepeatHours, &domainCheck, &domainExpiryDays, &domainRepeatHours, &m.RootDomain,
+		&domainManualExpire, &domainManualExpUnix,
 		&invert, &m.IPVersion,
 		&m.JsonPath, &m.JsonPathOperator, &m.JsonAssertExpect, &m.TargetHost,
 		&m.Port, &m.SpeedUnit, &m.PushToken, &lastPushAt,
@@ -134,7 +155,12 @@ func scanMonitor(row interface{ Scan(...any) error }) (*Monitor, error) {
 		return nil, normalizeErr(err)
 	}
 	m.Enabled, m.AllowInsecureTLS, m.InvertMode = enabled, insecure, invert
-	m.CertCheck, m.CertExpiryDays = certCheck, int(certExpiryDays)
+	m.CertCheck, m.CertExpiryDays, m.CertRepeatHours = certCheck, int(certExpiryDays), int(certRepeatHours)
+	m.DomainCheck, m.DomainExpiryDays, m.DomainRepeatHours = domainCheck, int(domainExpiryDays), int(domainRepeatHours)
+	m.DomainManualExpire = domainManualExpire
+	if domainManualExpUnix > 0 {
+		m.DomainManualExpireAt = fromUnixSec(domainManualExpUnix)
+	}
 	m.CreatedAt, m.UpdatedAt = fromUnixSec(createdAt), fromUnixSec(updatedAt)
 	if lastPushAt > 0 {
 		m.LastPushAt = fromUnixSec(lastPushAt)
@@ -168,7 +194,9 @@ func monitorArgs(m *Monitor) []any {
 		m.URL, m.Method, mustJSON(m.Headers), m.Body,
 		mustJSON(m.ExpectStatusSpecs), mustJSON(m.ExpectStatusCodes),
 		mustJSON(m.ExpectContains), mustJSON(m.ExpectNotContains), m.AllowInsecureTLS,
-		m.CertCheck, m.CertExpiryDays,
+		m.CertCheck, m.CertExpiryDays, m.CertRepeatHours,
+		m.DomainCheck, m.DomainExpiryDays, m.DomainRepeatHours, m.RootDomain,
+		m.DomainManualExpire, unixSec(m.DomainManualExpireAt),
 		m.InvertMode, m.IPVersion, m.JsonPath, m.JsonPathOperator, m.JsonAssertExpect,
 		m.TargetHost, m.Port, m.SpeedUnit, m.AssignMode,
 		mustJSON(m.AssignedAgentIds), mustJSON(m.ExcludedAgentIds), mustJSON(m.ChannelIds),
@@ -183,12 +211,14 @@ func (s *Store) InsertMonitor(ctx context.Context, m *Monitor) error {
 	}
 	m.CreatedAt, m.UpdatedAt = now, now
 	_, err := s.db.ExecContext(ctx, `INSERT INTO monitors (`+monitorCols+`)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		m.ID, m.Type, m.Name, m.Group, m.Enabled, m.Period, m.Timeout, m.Threshold,
 		m.Consecutive, m.URL, m.Method, mustJSON(m.Headers), m.Body,
 		mustJSON(m.ExpectStatusSpecs), mustJSON(m.ExpectStatusCodes),
 		mustJSON(m.ExpectContains), mustJSON(m.ExpectNotContains), m.AllowInsecureTLS,
-		m.CertCheck, m.CertExpiryDays,
+		m.CertCheck, m.CertExpiryDays, m.CertRepeatHours,
+		m.DomainCheck, m.DomainExpiryDays, m.DomainRepeatHours, m.RootDomain,
+		m.DomainManualExpire, unixSec(m.DomainManualExpireAt),
 		m.InvertMode, m.IPVersion, m.JsonPath, m.JsonPathOperator, m.JsonAssertExpect,
 		m.TargetHost, m.Port, m.SpeedUnit, m.PushToken, unixSec(m.LastPushAt), m.AssignMode,
 		mustJSON(m.AssignedAgentIds), mustJSON(m.ExcludedAgentIds), mustJSON(m.ChannelIds),
@@ -248,6 +278,8 @@ func (s *Store) UpdateMonitor(ctx context.Context, m *Monitor) error {
 		enabled=?, period=?, timeout=?, threshold=?, consecutive=?, url=?, method=?,
 		headers=?, body=?, expect_status_specs=?, expect_status_codes=?, expect_contains=?,
 		expect_not_contains=?, allow_insecure_tls=?, cert_check=?, cert_expiry_days=?,
+		cert_repeat_hours=?, domain_check=?, domain_expiry_days=?, domain_repeat_hours=?,
+		root_domain=?, domain_manual_expire=?, domain_manual_expire_at=?,
 		invert_mode=?, ip_version=?,
 		json_path=?, json_path_operator=?, json_assert_expect=?, target_host=?, port=?,
 		speed_unit=?, assign_mode=?, assigned_agent_ids=?, excluded_agent_ids=?, channel_ids=?,

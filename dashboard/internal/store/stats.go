@@ -409,7 +409,7 @@ func (s *Store) EstimateDailyGrowth(ctx context.Context) (*DailyGrowth, error) {
 var statTables = []string{
 	TableAgents, TableMonitors, TableRounds, TableResults, TableHourlyStats,
 	TableChannels, TableSettings, TableUsers, TableMonitorStates, TableStateChanges,
-	TableNotificationLogs,
+	TableNotificationLogs, TableRootDomains,
 }
 
 // dbStatsCacheTTL 占用统计的缓存时长。够短:后台重算完成后最多 5 秒即读到新值
@@ -681,7 +681,7 @@ func (s *Store) BackdateResultForTest(ctx context.Context, id ID, at time.Time) 
 func (s *Store) EraseAll(ctx context.Context) error {
 	for _, table := range []string{
 		TableAgents, TableMonitors, TableRounds, TableResults, TableHourlyStats,
-		TableChannels, TableUsers, TableMonitorStates,
+		TableChannels, TableUsers, TableMonitorStates, TableRootDomains,
 	} {
 		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return normalizeErr(err)

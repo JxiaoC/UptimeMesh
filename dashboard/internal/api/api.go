@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/gogf/gf/v2/frame/g"
@@ -13,6 +14,14 @@ import (
 	"github.com/uptimemesh/dashboard/internal/store"
 	"github.com/uptimemesh/dashboard/internal/webhub"
 )
+
+// ExpiryCoordinator 抽象调度器的 SSL/域名到期按需检测与告警重置能力(由 scheduler.Scheduler 实现)。
+type ExpiryCoordinator interface {
+	CheckMonitorExpiryNow(ctx context.Context, monitorID store.ID, kind string) error
+	TriggerRootDomainCheckAsync(rootDomain string)
+	EvaluateRootDomainNow(ctx context.Context, rootDomain string)
+	ResetExpiryAlert(ctx context.Context, monitorID store.ID, kind string) error
+}
 
 type API struct {
 	Store *store.Store
@@ -28,6 +37,8 @@ type API struct {
 	// Kicker 通知调度器"某监控该马上跑一轮"(编辑保存、暂停后恢复时调用),
 	// 由调度器实现(cmd 里注入);为 nil 时忽略(轮次仍按周期正常产生)。
 	Kicker RoundKicker
+	// Expiry 负责按需执行 SSL/域名到期检测、手动到期重估与告警重置(由调度器实现)。
+	Expiry ExpiryCoordinator
 }
 
 // Register 挂载路由。鉴权:除 /auth/* 与 /health 与 WS 与外部上报外,/api/v1/* 需 JWT。

@@ -50,10 +50,32 @@ func executeTCP(ctx context.Context, raw json.RawMessage) (*protocol.ProbeResult
 	// 连接成功即成功;不读不写,直接关闭(探测不改变对端状态)。
 	_ = conn.Close()
 
-	return &protocol.ProbeResultPayload{
+	res := &protocol.ProbeResultPayload{
 		OK: true, LatencyMs: latency,
 		StartedAtUnix: start.Unix(), FinishedAtUnix: time.Now().Unix(),
-	}, nil
+	}
+	// TCP 可选附加 SSL 证书检测:不改变 TCP 连通性判定(OK 仍为 true),
+	// 仅把证书元数据(或 TLS 握手/校验失败原因)附在 Cert 上供证书到期状态机消费。
+	if cfg.CheckSSL {
+		sslBudget := timeout
+		if dl, ok := callCtx.Deadline(); ok {
+			if rem := time.Until(dl); rem > 0 {
+				sslBudget = rem
+			}
+		}
+		if sslBudget < time.Second {
+			sslBudget = time.Second
+		}
+		info, sslErr := CheckSSL(callCtx, host, cfg.Port, cfg.IPVersion, sslBudget, cfg.AllowInsecureTLS, nil)
+		if sslErr != nil {
+			res.Cert = &protocol.CertInfo{VerifyError: sslErr.Error()}
+		} else if info != nil {
+			res.Cert = info
+			res.CertNotAfterUnix = info.NotAfterUnix
+		}
+		res.FinishedAtUnix = time.Now().Unix()
+	}
+	return res, nil
 }
 
 // tcpDialReason 把底层拨号错误翻译成可读原因(超时/拒绝/解析失败等)。

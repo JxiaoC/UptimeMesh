@@ -81,6 +81,33 @@ const CapProbeTest = "probe_test"
 // 与 one-click upgrade / probe_test 同款(见 AGENTS.md「Agent 版本号」)。
 const CapCertInfo = "cert_info"
 
+// CapSSLProbe 声明节点支持独立 ssl 探测、完整 CertInfo 元数据与 TCP 附加 SSL 检测。
+const CapSSLProbe = "ssl_probe"
+
+// CapDomainProbe 声明节点支持 domain 探测(RDAP + WHOIS 根域名到期查询)。
+const CapDomainProbe = "domain_probe"
+
+// CertInfo 是节点采集到的完整 TLS 证书元数据。
+type CertInfo struct {
+	NotBeforeUnix int64    `json:"not_before_unix,omitempty"`
+	NotAfterUnix  int64    `json:"not_after_unix,omitempty"`
+	Issuer        string   `json:"issuer,omitempty"`
+	Subject       string   `json:"subject,omitempty"`
+	SANs          []string `json:"sans,omitempty"`
+	TLSVersion    string   `json:"tls_version,omitempty"`
+	VerifyError   string   `json:"verify_error,omitempty"`
+}
+
+// DomainInfo 是节点通过 RDAP/WHOIS 采集到的根域名注册与到期元数据。
+type DomainInfo struct {
+	RootDomain    string `json:"root_domain,omitempty"`
+	Registrar     string `json:"registrar,omitempty"`
+	CreatedAtUnix int64  `json:"created_at_unix,omitempty"`
+	ExpireAtUnix  int64  `json:"expire_at_unix,omitempty"`
+	Source        string `json:"source,omitempty"` // rdap | whois
+	Error         string `json:"error,omitempty"`
+}
+
 const (
 	AckPending  = "pending"  // 等待管理员批准,连接保持
 	AckApproved = "approved" // 已批准节点
@@ -174,6 +201,10 @@ type ProbeResultPayload struct {
 	// 明文 HTTP、TLS 握手失败(此时探测本身已判失败)、或节点的版本过旧(不采集)。
 	// Dashboard 侧据此做「证书即将到期」判定,跨节点取本轮最早到期的那张。
 	CertNotAfterUnix int64 `json:"cert_not_after_unix,omitempty"`
+	// Cert 是本次探测采集到的完整 TLS 证书元数据(ssl / https / download / tcp+ssl)。
+	Cert *CertInfo `json:"cert,omitempty"`
+	// Domain 是本次域名到期探测采集到的根域名元数据(domain)。
+	Domain *DomainInfo `json:"domain,omitempty"`
 }
 
 // ProbeTestPayload 一次测试下发。没有 round_id/monitor_id:测试不建轮次、不落库,
@@ -200,6 +231,9 @@ type ProbeTestResultPayload struct {
 	// CertNotAfterUnix 语义同 ProbeResultPayload.CertNotAfterUnix:测试面板要能当场
 	// 看到"这张证书还有几天到期"(0 = 无观测)。
 	CertNotAfterUnix int64 `json:"cert_not_after_unix,omitempty"`
+	// Cert / Domain 与 ProbeResultPayload 同义,供测试面板展示完整证书与域名信息。
+	Cert   *CertInfo   `json:"cert,omitempty"`
+	Domain *DomainInfo `json:"domain,omitempty"`
 }
 
 // ProbeTestDetail 一次测试的请求与响应明细。请求字段对 ping/tcp 只填 Target;

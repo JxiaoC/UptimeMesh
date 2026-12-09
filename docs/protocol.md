@@ -8,7 +8,7 @@
 
 ## 握手
 
-1. **Agent → `hello`**:`{enrollment_key?, credential?, agent_name, agent_version, os, arch, capabilities?, ipv4_available?, ipv6_available?}`。凭据二选一:首次接入用全局接入密钥;批准后重连用专属凭据。`capabilities` 声明本进程支持的可选能力(当前有 `self_upgrade` 与 `probe_test`),老版本 Agent 不带该字段。`ipv4_available` / `ipv6_available` 是节点自报的**本机网络族可用性**(是否存在非回环、非链路本地的该族地址,见 `agentclient.DetectIPFamilies`):仪表盘用指针区分「上报了 false」与「老版本根本没上报」,后者在节点页显示为「未知」而不是「不支持」。
+1. **Agent → `hello`**:`{enrollment_key?, credential?, agent_name, agent_version, os, arch, capabilities?, ipv4_available?, ipv6_available?}`。凭据二选一:首次接入用全局接入密钥;批准后重连用专属凭据。`capabilities` 声明本进程支持的可选能力(当前有 `self_upgrade`、`probe_test`、`ssl_probe` 与 `domain_probe`,后两者自 Agent `0.1.11` 起引入),老版本 Agent 不带该字段。`ipv4_available` / `ipv6_available` 是节点自报的**本机网络族可用性**(是否存在非回环、非链路本地的该族地址,见 `agentclient.DetectIPFamilies`):仪表盘用指针区分「上报了 false」与「老版本根本没上报」,后者在节点页显示为「未知」而不是「不支持」。
 2. **Dashboard → `hello_ack`**:`{status: "pending"|"approved", agent_id, reason?}`。
    - `pending`:等待管理员批准,连接保持,Agent 应继续发心跳;
    - 鉴权失败 → Dashboard 发 `error`(code=`auth_failed`)后关闭连接。
@@ -20,18 +20,22 @@
 |---|---|---|---|
 | `heartbeat` | A→D | `{unix, ipv4_available?, ipv6_available?}` | 每 10s;丢失 3 次判离线。网络族可用性随心跳一起上报(网卡/路由变化不必等重连),Dashboard 只在取值变化时落库 |
 | `ping` / `pong` | D→A→D | `{ping_id}` | Dashboard 探活。两处用途:①轮次定稿的缺样决策(票 06);②**周期保活** —— 每条已注册连接每 20s 收到一帧 `ping`,Agent 立即原样回 `pong`(见下文「链路保活」) |
-| `probe_task` | D→A | `{round_id, monitor_id, monitor_name, monitor_type, check, deadline_unix}` | 一次轮次下发;`check` 为 checkconfig.HTTP / Ping / TCP / Download JSON(push 监控不下发任务,结果由外部上报产生) |
+| `probe_task` | D→A | `{round_id, monitor_id, monitor_name, monitor_type, check, deadline_unix}` | 一次轮次下发;`check` 为 checkconfig.HTTP / Ping / TCP / Download / SSL / Domain JSON(push 监控不下发任务,结果由外部上报产生) |
 
-`checkconfig.HTTP` 的判定项按顺序生效:期望状态码 → 期望关键字(包含/禁止)→ **JSON 断言**(可选,`json_path` + `json_path_operator` + `expected_value`):用 JSONata 表达式从响应取值后与期望值比较,表达式为空表示不做该断言。三者都作用于**跟随重定向后的最终响应**(上限 10 跳,与 UptimeKuma 的 axios 行为一致)。语义见 `.scratch/json-assert/spec.md`。`checkconfig.TCP` 只做 TCP 连接(建立成功即成功),TCP 端口与外部上报见 `.scratch/tcp-push-monitors/spec.md`。
+`checkconfig.HTTP` 的判定项按顺序生效:期望状态码 → 期望关键字(包含/禁止)→ **JSON 断言**(可选,`json_path` + `json_path_operator` + `expected_value`):用 JSONata 表达式从响应取值后与期望值比较,表达式为空表示不做该断言。三者都作用于**跟随重定向后的最终响应**(上限 10 跳,与 UptimeKuma 的 axios 行为一致)。HTTPS 请求额外回传完整 `cert`(叶证书元数据),若遇 TLS/x509 校验失败还会做一次受限(<=3s)的跳过校验握手以采集证书详情。语义见 `.scratch/json-assert/spec.md`。`checkconfig.TCP` 只做 TCP 连接(建立成功即成功),开启 `check_ssl` 时顺带执行一次 TLS 证书采集(证书错误不导致 TCP 连通性失败);TCP 端口与外部上报见 `.scratch/tcp-push-monitors/spec.md`。
 
-`ip_version`(HTTP / Ping / TCP / Download 四份 `check` 共有,取值 `auto` / `ipv4` / `ipv6`,空按 `auto`)约束**节点到目标**这一段探测走哪个协议族:节点把它折算成 `tcp4`/`tcp6`、`udp4`/`udp6`(HTTP/下载是拨号网络名,TCP 是拨号网络名,PING 是解析族 + ICMP/ICMPv6),`auto` 交回系统默认。它**不**影响节点↔Dashboard 的长连接;节点是否具备该族出口地址由节点页的「网络能力」标签回答(见握手)。
+`checkconfig.SSL` 对 `host:port`(默认 443)执行独立 TLS 握手并回传 `cert`(`CertInfo`:`issuer`/`subject`/`not_before_unix`/`not_after_unix`/`sans`/`tls_version`/`verified`/`verify_error`),握手成功且(开启校验时)证书有效即算探测成功;需节点声明 `ssl_probe` 能力。
+
+`checkconfig.Domain` 负责对 eTLD+1 根域名执行 RDAP(IANA 引导 24h 缓存 + 内置常见 TLD 表)→ WHOIS 兜底查询并回传 `domain`(`DomainInfo`:`root_domain`/`registrar`/`created_at_unix`/`expire_at_unix`/`source`/`query_error`);需节点声明 `domain_probe` 能力。调度上 `domain` 监控与附挂域名检查均按根域名在 `root_domains` 去重,按全局低频间隔派发给**单个**在线且具备 `domain_probe` 能力的节点执行(不会全节点并发刷 WHOIS/RDAP)。
+
+`ip_version`(HTTP / Ping / TCP / Download / SSL 五份 `check` 共有,取值 `auto` / `ipv4` / `ipv6`,空按 `auto`)约束**节点到目标**这一段探测走哪个协议族:节点把它折算成 `tcp4`/`tcp6`、`udp4`/`udp6`(HTTP/下载/SSL/TCP 是拨号网络名,PING 是解析族 + ICMP/ICMPv6),`auto` 交回系统默认。它**不**影响节点↔Dashboard 的长连接;节点是否具备该族出口地址由节点页的「网络能力」标签回答(见握手)。
 
 `checkconfig.Download`(下载速度监控)是**请求侧与 HTTP 相同、判定侧不同**的一份配置:节点把 URL 指向的文件完整下载一遍(只统计字节数与耗时,不落盘、不保留正文),2xx 表示下载成功;速度与是否达标都不在节点判定 —— 节点只回传测得的速度,Dashboard 按本次平均速度与监控的下载速度阈值比较(见 `.scratch/download-speed-monitor/spec.md`)。
 
-下载速度监控的 `probe_task` 是**逐节点串行**下发的:一轮里同一时刻只有一个节点收到任务,上一份结果回来(或等满"探测超时 + 3s")之后才发下一个,`deadline_unix` 因此按节点数顺延(`N × (超时 + 3s) + 宽限期 + 探活预算`);上一轮未定稿不会开下一轮。其余类型仍是一轮全发。
-| `probe_result` | A→D | `{round_id, monitor_id, ok, latency_ms, http_status?, error?, speed_kbps?, bytes?, started_at_unix, finished_at_unix}` | 结果回传;晚到结果由 Dashboard 标记 late 入库。`speed_kbps`(平均速度,KB/s)与 `bytes`(下载字节数)仅下载速度监控有值 |
+下载速度监控的 `probe_task` 是**逐节点串行**下发的:一轮里同一时刻只有一个节点收到任务,上一份结果回来(或等满"探测超时 + 3s")之后才发下一个,`deadline_unix` 因此按节点数顺延(`N × (超时 + 3s) + 宽限期 + 探活预算`);上一轮未定稿不会开下一轮。其余多节点类型仍是一轮全发。
+| `probe_result` | A→D | `{round_id, monitor_id, ok, latency_ms, http_status?, error?, speed_kbps?, bytes?, cert_not_after_unix?, cert?, domain?, started_at_unix, finished_at_unix}` | 结果回传;晚到结果由 Dashboard 标记 late 入库。`speed_kbps`/`bytes` 仅下载速度监控有值;`cert`(`CertInfo`)在 HTTPS/SSL/TCP+SSL 时有值;`domain`(`DomainInfo`)在域名到期查询时有值 |
 | `probe_test` | D→A | `{test_id, monitor_type, check}` | 一次「测试」:跑一遍弹窗里**未保存**的配置,不建轮次、不落库 |
-| `probe_test_result` | A→D | `{test_id, ok, latency_ms, http_status?, error?, speed_kbps?, bytes?, detail?}` | 测试结果 + 请求/响应明细(见下文「测试」一节) |
+| `probe_test_result` | A→D | `{test_id, ok, latency_ms, http_status?, error?, speed_kbps?, bytes?, cert?, domain?, detail?}` | 测试结果 + 请求/响应明细(含可选 `cert`/`domain` 元数据,见下文「测试」一节) |
 | `upgrade` | D→A | `{target_version, sha256}` | 一键升级:要求节点升到 `target_version`;`sha256` 是安装包内容校验和,校验不过节点拒绝替换 |
 | `upgrade_result` | A→D | `{ok, version, error?}` | 升级结果回传(成败都回);成功后节点随即重启,新版本以一次新的 `hello` 重新接入 |
 | `error` | D→A | `{code, message}` | 随后关闭连接;code: `auth_failed` / `protocol_error` / `credential_revoked` |
@@ -88,8 +92,8 @@
 
 - 节点必须在 `hello` 里声明 `probe_test` 能力(0.1.4 起才有)。老节点不认识该帧、收到只会
   静默忽略,因此 Dashboard 直接拒绝并提示「请在节点页一键升级」,而不是让页面干等超时。
-- 只能测 `http` / `ping` / `tcp` / `download`:外部上报没有可探测的目标,页面不给按钮。
-  下载速度监控的测试会真下载一遍,结果里额外带 `speed_kbps` 与 `bytes`(弹窗展示"有多快")。
+- 只能测 `http` / `ping` / `tcp` / `download` / `ssl` / `domain`:外部上报没有可探测的目标,页面不给按钮。
+  下载速度监控的测试会真下载一遍,结果里额外带 `speed_kbps` 与 `bytes`(弹窗展示"有多快");`ssl` 与 `domain` 测试需节点分别具备 `ssl_probe` / `domain_probe` 能力(0.1.11 起),结果额外带 `cert` 或 `domain` 元数据。
 - 超时:节点侧就是 `check.timeout_seconds`,Dashboard 再多等 5s;没等到就回一句"节点没有
   返回测试结果"(仍然回 `code=0` 的结果体,页面把它显示在测试面板里)。
 - 反转模式:页面显示的 `ok` 是**有效判定**(已按反转口径取反),`probeOk` 是节点的原始判定,
@@ -140,6 +144,8 @@
 | `hello` | 连接建立 | 无 |
 | `round_finalized` | 每次轮次定稿(含 UNKNOWN) | `{monitorId, roundId, state, successRate, speedKbps?, scheduledAt, roundStatus, displayState, alertState, consecutiveBreaches, latencyMs, agents:[{agentId, ok, latencyMs, error}]}` |
 | `monitor_flipped` | 监控告警状态翻转(DOWN/UP) | `{monitorId, name, alertState, roundSuccessRate, displayState, consecutiveBreaches, roundId, fromState, changedAt, type, speedUnit, speedKbps}`(`toState` 就是 `alertState`) |
+| `cert_flipped` | SSL 证书状态翻转、严重度升级或恢复 | `{monitorId, name, certStatus, certExpireAt, daysLeft, certIssuer?, certSubject?, certTlsVersion?, certVerifyError?, alertCount?, durationSec?}` |
+| `domain_flipped` | 根域名到期状态翻转、严重度升级或恢复 | `{rootDomain, domainStatus, domainExpireAt, daysLeft, registrar?, source?, queryError?, manualExpire, monitorIds, alertCount?, durationSec?}` |
 | `monitor_changed` | 监控新建/编辑/暂停/恢复 | 与 `GET /api/v1/monitors` 的一行同构(`displayState`/`alertState`/`consecutiveBreaches`),**另带 `recentRounds`**(整表快照已不含色块,单行推送仍然带,免得为了这一行再去要一次快照) |
 | `monitor_deleted` | 监控被删除 | `{monitorId}` |
 | `monitors_changed` | 批量暂停/恢复(`POST /api/v1/monitors/batch`)、把渠道设为所有监控的渠道(`POST /api/v1/channels/{id}/apply-all`) | `{monitors: [<行>]}`;**不含 `recentRounds`**(启停/改勾选不改变历史色块,前端就地更新时保留原有的) |

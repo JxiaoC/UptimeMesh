@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/uptimemesh/shared/probe"
 	_ "modernc.org/sqlite" // database/sql 驱动,注册名 "sqlite"
 )
 
@@ -274,6 +275,27 @@ var columnMigrations = []columnMigration{
 	// 证书提醒状态机与最近观测到期时间(0 / '' = 尚无观测,读出时不起作用)。
 	{table: TableMonitorStates, column: "cert_state", ddl: "cert_state TEXT NOT NULL DEFAULT ''"},
 	{table: TableMonitorStates, column: "last_cert_not_after", ddl: "last_cert_not_after INTEGER NOT NULL DEFAULT 0"},
+	// SSL 证书与域名到期监控增强列(元数据、重复告警周期、域名到期配置与手动到期覆盖)。
+	{table: TableMonitors, column: "cert_repeat_hours", ddl: "cert_repeat_hours INTEGER NOT NULL DEFAULT 24"},
+	{table: TableMonitors, column: "domain_check", ddl: "domain_check INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitors, column: "domain_expiry_days", ddl: "domain_expiry_days INTEGER NOT NULL DEFAULT 30"},
+	{table: TableMonitors, column: "domain_repeat_hours", ddl: "domain_repeat_hours INTEGER NOT NULL DEFAULT 24"},
+	{table: TableMonitors, column: "root_domain", ddl: "root_domain TEXT NOT NULL DEFAULT ''"},
+	{table: TableMonitors, column: "domain_manual_expire", ddl: "domain_manual_expire INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitors, column: "domain_manual_expire_at", ddl: "domain_manual_expire_at INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitorStates, column: "cert_not_before", ddl: "cert_not_before INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitorStates, column: "cert_issuer", ddl: "cert_issuer TEXT NOT NULL DEFAULT ''"},
+	{table: TableMonitorStates, column: "cert_subject", ddl: "cert_subject TEXT NOT NULL DEFAULT ''"},
+	{table: TableMonitorStates, column: "cert_sans", ddl: "cert_sans TEXT NOT NULL DEFAULT '[]'"},
+	{table: TableMonitorStates, column: "cert_tls_version", ddl: "cert_tls_version TEXT NOT NULL DEFAULT ''"},
+	{table: TableMonitorStates, column: "cert_error", ddl: "cert_error TEXT NOT NULL DEFAULT ''"},
+	{table: TableMonitorStates, column: "cert_checked_at", ddl: "cert_checked_at INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitorStates, column: "cert_alerting", ddl: "cert_alerting INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitorStates, column: "cert_last_severity", ddl: "cert_last_severity TEXT NOT NULL DEFAULT ''"},
+	{table: TableMonitorStates, column: "cert_alert_count", ddl: "cert_alert_count INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitorStates, column: "cert_first_alert_at", ddl: "cert_first_alert_at INTEGER NOT NULL DEFAULT 0"},
+	{table: TableMonitorStates, column: "cert_last_alert_at", ddl: "cert_last_alert_at INTEGER NOT NULL DEFAULT 0"},
+	{table: TableSettings, column: "domain_check_interval_hours", ddl: "domain_check_interval_hours INTEGER NOT NULL DEFAULT 12"},
 }
 
 // postMigrationUpdates 是依赖"新增列"的幂等数据回填,必须在补列之后、
@@ -291,11 +313,14 @@ var postMigrationUpdates = []string{
 	// 等用户编辑监控才发现。条件幂等:跑过一次之后就没有任何行再满足它。
 	fmt.Sprintf(`UPDATE monitors SET threshold = %d WHERE type = 'push' AND threshold <> %d`,
 		PushThreshold, PushThreshold),
-	// 证书监控只对 HTTP(S) 有意义:存量库补列时非 http 类型也会拿到 cert_check=1 的
-	// 默认值(与新建默认一致),这里统一关掉,免得接口里给 ping/tcp/push/download
-	// 返回一个看着生效、实际不生效的配置(条件幂等:跑过一次后没有行再满足)。
+	// 证书监控只对 http / ssl / download / tcp 有意义:存量库补列时 ping/push/domain 也会
+	// 拿到 cert_check=1 的默认值,这里统一关掉,免得接口返回看着生效实际不生效的配置。
 	`UPDATE monitors SET cert_check = 0, cert_expiry_days = 0
-		WHERE type <> 'http' AND (cert_check <> 0 OR cert_expiry_days <> 0)`,
+		WHERE type IN ('ping', 'push', 'domain') AND (cert_check <> 0 OR cert_expiry_days <> 0)`,
+	// 存量处于 EXPIRING 的证书状态平滑承接到新版重复告警状态机(避免升级瞬间重复发首条告警,
+	// 且续期后能正确发出 CERT_RENEWED 恢复通知)。
+	`UPDATE monitor_states SET cert_alerting = 1, cert_last_severity = 'EXPIRING', cert_alert_count = 1
+		WHERE cert_state = 'EXPIRING' AND cert_alerting = 0 AND cert_alert_count = 0`,
 }
 
 // postMigrationStatements 是依赖"新增列"的幂等 DDL,必须在 applyColumnMigrations
@@ -310,6 +335,8 @@ var postMigrationStatements = []string{
 	// 后台改名直接撞唯一约束(改成已存在的名字就失败)。
 	`DROP INDEX IF EXISTS uq_agents_identity`,
 	`CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_identity ON agents (enroll_name, source_ip)`,
+	// 根域名索引:用于按 eTLD+1 快速反查共用同一根域名的监控集合。
+	`CREATE INDEX IF NOT EXISTS idx_monitors_root_domain ON monitors (root_domain) WHERE root_domain <> ''`,
 }
 
 // applyColumnMigrations 逐个补齐缺失列,回填依赖新列的数据,再执行依赖新列的幂等 DDL。
@@ -328,6 +355,90 @@ func (s *Store) applyColumnMigrations(ctx context.Context) error {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("执行补列后的 DDL 失败: %w", err)
 		}
+	}
+	return s.runDataMigrations(ctx)
+}
+
+const migHTTPSDefaultSSLDomainV1 = "https_default_ssl_domain_v1"
+
+// runDataMigrations 执行一次性数据迁移(每条迁移只在 schema_migrations 中记录一次,
+// 不会在后续重启时覆盖用户的手动关闭操作)。
+func (s *Store) runDataMigrations(ctx context.Context) error {
+	var applied int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM schema_migrations WHERE name=?`, migHTTPSDefaultSSLDomainV1,
+	).Scan(&applied); err != nil {
+		return fmt.Errorf("查询迁移记录失败: %w", err)
+	}
+	if applied > 0 {
+		return nil
+	}
+
+	type httpsRow struct {
+		id                string
+		rawURL            string
+		certCheck         int
+		certExpiryDays    int
+		certRepeatHours   int
+		domainCheck       int
+		domainExpiryDays  int
+		domainRepeatHours int
+		rootDomain        string
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, url, cert_check, cert_expiry_days, cert_repeat_hours,
+		domain_check, domain_expiry_days, domain_repeat_hours, root_domain
+		FROM monitors WHERE type='http' AND LOWER(url) LIKE 'https://%'`)
+	if err != nil {
+		return fmt.Errorf("读取存量 HTTPS 监控失败: %w", err)
+	}
+	var list []httpsRow
+	for rows.Next() {
+		var r httpsRow
+		if err = rows.Scan(&r.id, &r.rawURL, &r.certCheck, &r.certExpiryDays, &r.certRepeatHours,
+			&r.domainCheck, &r.domainExpiryDays, &r.domainRepeatHours, &r.rootDomain); err != nil {
+			rows.Close()
+			return fmt.Errorf("扫描存量 HTTPS 监控失败: %w", err)
+		}
+		list = append(list, r)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return fmt.Errorf("遍历存量 HTTPS 监控失败: %w", err)
+	}
+
+	for _, r := range list {
+		r.certCheck = 1
+		if r.certExpiryDays <= 0 {
+			r.certExpiryDays = DefaultCertExpiryDays
+		}
+		if r.certRepeatHours < 0 {
+			r.certRepeatHours = DefaultCertRepeatHours
+		}
+		if root := probe.ExtractRootDomain(r.rawURL); root != "" {
+			r.domainCheck = 1
+			r.rootDomain = root
+			if r.domainExpiryDays <= 0 {
+				r.domainExpiryDays = DefaultDomainExpiryDays
+			}
+			if r.domainRepeatHours < 0 {
+				r.domainRepeatHours = DefaultDomainRepeatHours
+			}
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE monitors SET
+			cert_check=?, cert_expiry_days=?, cert_repeat_hours=?,
+			domain_check=?, domain_expiry_days=?, domain_repeat_hours=?, root_domain=?
+			WHERE id=?`,
+			r.certCheck, r.certExpiryDays, r.certRepeatHours,
+			r.domainCheck, r.domainExpiryDays, r.domainRepeatHours, r.rootDomain, r.id); err != nil {
+			return fmt.Errorf("回填 HTTPS 监控 %s 失败: %w", r.id, err)
+		}
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO schema_migrations (name, applied_at) VALUES (?,?)`,
+		migHTTPSDefaultSSLDomainV1, unixSec(time.Now()),
+	); err != nil {
+		return fmt.Errorf("记录迁移状态失败: %w", err)
 	}
 	return nil
 }

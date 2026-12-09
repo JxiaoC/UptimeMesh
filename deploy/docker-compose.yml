@@ -10,7 +10,7 @@ services:
       args:
         # 节点版本号:写进分发的 Agent 二进制与安装包目录的 VERSION 文件,
         # 节点页据此判断「一键升级」。发新版本时改这里(或 AGENT_VERSION=… 覆盖)。
-        AGENT_VERSION: ${AGENT_VERSION:-0.1.10}
+        AGENT_VERSION: ${AGENT_VERSION:-0.1.11}
     container_name: uptimemesh-dashboard
     restart: unless-stopped
     environment:

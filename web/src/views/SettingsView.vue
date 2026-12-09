@@ -21,6 +21,9 @@ interface Settings {
   // 节点掉线推送的延迟确认秒数(0 = 立即),以及上限(输入框 max 由后端给出)。
   agentOfflineNotifySeconds: number
   agentOfflineNotifyMax: number
+  domainCheckIntervalHours: number
+  domainCheckIntervalMin: number
+  domainCheckIntervalMax: number
   enrollmentKey: string
   notifyTemplates: Record<string, NotifyTemplate>
   notifyPlaceholders: string[]
@@ -39,6 +42,8 @@ const eventLabels = computed<Record<string, string>>(() => ({
   AGENT_UP: t('settings.events.AGENT_UP'),
   CERT_EXPIRING: t('settings.events.CERT_EXPIRING'),
   CERT_RENEWED: t('settings.events.CERT_RENEWED'),
+  DOMAIN_EXPIRING: t('settings.events.DOMAIN_EXPIRING'),
+  DOMAIN_RENEWED: t('settings.events.DOMAIN_RENEWED'),
 }))
 
 interface DBStats {
@@ -128,7 +133,24 @@ const sampleVars = computed<Record<string, string>>(() => ({
   agentIP: '203.0.113.7',
   certDays: t('settings.templates.samples.certDays'),
   certNotAfter: t('settings.templates.samples.certNotAfter'),
+  certNotBefore: t('settings.templates.samples.certNotBefore'),
   certThreshold: t('settings.templates.samples.certThreshold'),
+  certStatus: t('settings.templates.samples.certStatus'),
+  certIssuer: t('settings.templates.samples.certIssuer'),
+  certSubject: t('settings.templates.samples.certSubject'),
+  certTlsVersion: t('settings.templates.samples.certTlsVersion'),
+  certError: '',
+  alertCount: t('settings.templates.samples.alertCount'),
+  repeatHours: t('settings.templates.samples.repeatHours'),
+  rootDomain: t('settings.templates.samples.rootDomain'),
+  domainStatus: t('settings.templates.samples.domainStatus'),
+  domainDays: t('settings.templates.samples.domainDays'),
+  domainExpireAt: t('settings.templates.samples.domainExpireAt'),
+  domainThreshold: t('settings.templates.samples.domainThreshold'),
+  domainRegistrar: t('settings.templates.samples.domainRegistrar'),
+  domainSource: t('settings.templates.samples.domainSource'),
+  domainError: '',
+  relatedMonitors: t('settings.templates.samples.relatedMonitors'),
 }))
 
 // 与后端 notifytmpl.Render 同语义:替换已知占位符,未知的原样保留。
@@ -526,6 +548,7 @@ const configImport = ref({
 const settingLabels = computed<Record<string, string>>(() => ({
   resultRetentionDays: t('settings.retention.label'),
   statusStripRounds: t('settings.stripRounds.label'),
+  domainCheckIntervalHours: t('settings.domainCheckInterval.label'),
   notifyTemplates: t('settings.tabs.templates'),
 }))
 
@@ -820,6 +843,20 @@ async function saveAgentOfflineNotify() {
   }
 }
 
+const savingDomainInterval = ref(false)
+async function saveDomainCheckInterval() {
+  if (!settings.value) return
+  savingDomainInterval.value = true
+  try {
+    await http.put('/settings/domain-check-interval', {
+      domainCheckIntervalHours: settings.value.domainCheckIntervalHours,
+    })
+    ElMessage.success(t('settings.domainCheckInterval.saved'))
+  } catch { /* 拦截器已提示 */ } finally {
+    savingDomainInterval.value = false
+  }
+}
+
 async function rotateKey() {
   await confirmBox(
     t('settings.key.rotateConfirm'),
@@ -933,6 +970,24 @@ async function resetTemplate() {
               </div>
               <p class="field-help">
                 {{ t('settings.agentOfflineNotify.help', { max: settings.agentOfflineNotifyMax }) }}
+              </p>
+            </div>
+          </el-form-item>
+          <el-form-item :label="t('settings.domainCheckInterval.label')">
+            <div class="field-col">
+              <div class="inline-ctl">
+                <el-input-number
+                  v-model="settings.domainCheckIntervalHours"
+                  :min="settings.domainCheckIntervalMin || 1"
+                  :max="settings.domainCheckIntervalMax || 168"
+                />
+                <el-button type="primary" plain :loading="savingDomainInterval" @click="saveDomainCheckInterval">{{ t('common.save') }}</el-button>
+              </div>
+              <p class="field-help">
+                {{ t('settings.domainCheckInterval.help', {
+                  min: settings.domainCheckIntervalMin || 1,
+                  max: settings.domainCheckIntervalMax || 168,
+                }) }}
               </p>
             </div>
           </el-form-item>

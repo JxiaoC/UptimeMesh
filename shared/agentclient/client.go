@@ -44,7 +44,7 @@ var readIdle = 60 * time.Second
 // -ldflags -X github.com/uptimemesh/shared/agentclient.Version=... 打标
 // (见 deploy/build-agent.sh、deploy/Dockerfile.dashboard);未打标时为源码默认值。
 // 必须是变量:常量无法被 -X 覆盖。
-var Version = "0.1.10"
+var Version = "0.1.11"
 
 // Options 是 Agent 运行参数。
 type Options struct {

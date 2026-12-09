@@ -24,6 +24,8 @@ const (
 	TableStateChanges = "monitor_state_changes"
 	// TableNotificationLogs 是通知投递记录(见 notification_logs.go),永久保留。
 	TableNotificationLogs = "notification_logs"
+	// TableRootDomains 是根域名到期快照与去重告警状态表(见 root_domains.go)。
+	TableRootDomains = "root_domains"
 )
 
 // Agent 是节点接入记录。首连用接入密钥进来时为 pending,批准后签发凭据。

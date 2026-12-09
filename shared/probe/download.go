@@ -133,6 +133,8 @@ func runDownload(ctx context.Context, raw json.RawMessage, capture bool) (*downl
 		detail.FinalURL = resp.Request.URL.String()
 		detail.Redirects = redirects
 	}
+	certInfo := ExtractCertInfo(resp.TLS, "")
+	certNotAfter := certNotAfterUnix(resp)
 	// 非 2xx 不读正文:下载目标给的是错误页/鉴权页,读了也只是浪费带宽。
 	if !httpStatusOK(resp.StatusCode, nil) {
 		if detail != nil {
@@ -141,9 +143,12 @@ func runDownload(ctx context.Context, raw json.RawMessage, capture bool) (*downl
 		return &downloadRun{
 			Result: &protocol.ProbeResultPayload{
 				OK: false, LatencyMs: msSince(start),
-				HTTPStatus:    resp.StatusCode,
-				Error:         fmt.Sprintf("状态码 %d 不符合期望(文件下载须为 2xx)", resp.StatusCode),
-				StartedAtUnix: start.Unix(), FinishedAtUnix: time.Now().Unix(),
+				HTTPStatus:       resp.StatusCode,
+				Error:            fmt.Sprintf("状态码 %d 不符合期望(文件下载须为 2xx)", resp.StatusCode),
+				StartedAtUnix:    start.Unix(),
+				FinishedAtUnix:   time.Now().Unix(),
+				CertNotAfterUnix: certNotAfter,
+				Cert:             certInfo,
 			},
 			Detail: detail,
 		}, nil
@@ -173,6 +178,8 @@ func runDownload(ctx context.Context, raw json.RawMessage, capture bool) (*downl
 			OK: ok, LatencyMs: milliseconds(elapsed), HTTPStatus: resp.StatusCode,
 			Error: errMsg, SpeedKbps: speedKbps, Bytes: total,
 			StartedAtUnix: start.Unix(), FinishedAtUnix: time.Now().Unix(),
+			CertNotAfterUnix: certNotAfter,
+			Cert:             certInfo,
 		},
 		Detail: detail,
 	}, nil

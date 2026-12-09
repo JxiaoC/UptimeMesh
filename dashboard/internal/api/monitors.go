@@ -38,10 +38,17 @@ type monitorReq struct {
 	Contains          []string `json:"expectContains"`
 	NotContains       []string `json:"expectNotContains"`
 	AllowInsecure     bool     `json:"allowInsecureTLS"`
-	// 证书到期监控(仅 HTTP(S) 生效):CertCheck 默认勾选,CertExpiryDays 默认 7 天。
-	// 用指针以区分「没传」(老客户端/导入缺字段 ⇒ 取默认)与「显式传 false」(用户关掉)。
-	CertCheck      *bool `json:"certCheck"`
-	CertExpiryDays int   `json:"certExpiryDays"`
+	// 证书到期监控(http / ssl / download / tcp 生效):
+	// http 默认勾选(CertCheck==nil ⇒ true),ssl 强制开启,download/tcp 默认关闭。
+	CertCheck       *bool `json:"certCheck"`
+	CertExpiryDays  int   `json:"certExpiryDays"`
+	CertRepeatHours *int  `json:"certRepeatHours"`
+	// 域名到期监控(domain 强制开启;http / download / tcp / ping / ssl 可选附加)。
+	DomainCheck          *bool  `json:"domainCheck"`
+	DomainExpiryDays     int    `json:"domainExpiryDays"`
+	DomainRepeatHours    *int   `json:"domainRepeatHours"`
+	DomainManualExpire   *bool  `json:"domainManualExpire"`
+	DomainManualExpireAt string `json:"domainManualExpireAt"`
 	// JSON 断言(与 UptimeKuma 的 JSON 查询同语义):JSONata 表达式取值 → 转字符串与期望值比较。
 	JSONPath         string `json:"jsonPath"`
 	JSONPathOperator string `json:"jsonPathOperator"`
@@ -99,8 +106,9 @@ func (req *monitorReq) validate(ctx context.Context, st *store.Store) (*store.Mo
 	}
 	if m.Type != checkconfig.TypeHTTP && m.Type != checkconfig.TypePing &&
 		m.Type != checkconfig.TypeTCP && m.Type != checkconfig.TypePush &&
-		m.Type != checkconfig.TypeDownload {
-		return nil, errors.New("监控类型仅支持 http、ping、tcp、push 或 download")
+		m.Type != checkconfig.TypeDownload && m.Type != checkconfig.TypeSSL &&
+		m.Type != checkconfig.TypeDomain {
+		return nil, errors.New("监控类型仅支持 http、ping、tcp、push、download、ssl 或 domain")
 	}
 	// IP 协议族:所有会下发探测的类型都支持(auto/ipv4/ipv6)。
 	ipVersion, err := ipVersionOf(req.IPVersion)
@@ -108,11 +116,22 @@ func (req *monitorReq) validate(ctx context.Context, st *store.Store) (*store.Mo
 		return nil, err
 	}
 	m.IPVersion = ipVersion
-	if m.Period < 10 || m.Period > 3600 {
-		return nil, errors.New("周期须在 10~3600 秒之间")
+	minPeriod, maxPeriod := 10, 3600
+	switch m.Type {
+	case checkconfig.TypeSSL:
+		maxPeriod = 86400
+	case checkconfig.TypeDomain:
+		minPeriod, maxPeriod = 60, 86400
 	}
-	if m.Timeout < 1 || m.Timeout > m.Period {
-		return nil, fmt.Errorf("超时须在 1~%d 秒之间", m.Period)
+	if m.Period < minPeriod || m.Period > maxPeriod {
+		return nil, fmt.Errorf("周期须在 %d~%d 秒之间", minPeriod, maxPeriod)
+	}
+	maxTimeout := m.Period
+	if (m.Type == checkconfig.TypeSSL || m.Type == checkconfig.TypeDomain) && maxTimeout > 120 {
+		maxTimeout = 120
+	}
+	if m.Timeout < 1 || m.Timeout > maxTimeout {
+		return nil, fmt.Errorf("超时须在 1~%d 秒之间", maxTimeout)
 	}
 	// 阈值口径随类型而变:下载速度监控是速度下限(单位见 speedUnit),其余是成功率百分比。
 	if m.Type == checkconfig.TypeDownload {
@@ -200,6 +219,23 @@ func (req *monitorReq) validate(ctx context.Context, st *store.Store) (*store.Mo
 			return nil, errors.New("TCP 端口须在 1~65535 之间")
 		}
 		m.Port = req.Port
+		m.AllowInsecureTLS = req.AllowInsecure
+	case checkconfig.TypeSSL:
+		host, port, _, err := probe.NormalizeDomainInput(req.TargetHost, req.Port)
+		if err != nil {
+			return nil, fmt.Errorf("SSL 监控目标非法: %v", err)
+		}
+		m.TargetHost = host
+		m.Port = port
+		m.AllowInsecureTLS = req.AllowInsecure
+	case checkconfig.TypeDomain:
+		root := probe.ExtractRootDomain(req.TargetHost)
+		if root == "" {
+			return nil, errors.New("请输入有效域名(不支持纯 IP 或 localhost)")
+		}
+		m.TargetHost = root
+		m.RootDomain = root
+		m.InvertMode = false
 	case checkconfig.TypePush:
 		// 令牌只在首次创建时生成;编辑时沿用原值(存储层也不会改写该列),
 		// 免得已部署的上报脚本因为一次编辑而失效。
@@ -212,8 +248,11 @@ func (req *monitorReq) validate(ctx context.Context, st *store.Store) (*store.Mo
 			m.PushToken = token
 		}
 	}
-	// 证书到期监控:只有 HTTP(S) 生效,其余类型归一化为关闭(见 applyCertConfig)。
+	// 证书与域名到期监控配置归一化与校验。
 	if err := applyCertConfig(m, req); err != nil {
+		return nil, err
+	}
+	if err := applyDomainConfig(m, req); err != nil {
 		return nil, err
 	}
 	// 指派节点必须都是已批准节点。
@@ -234,29 +273,38 @@ func (req *monitorReq) validate(ctx context.Context, st *store.Store) (*store.Mo
 // (例如把字节数当速度填进来),不做量纲校验。
 const maxSpeedThreshold = 1 << 30
 
-// 证书到期监控的默认与边界:新建默认勾选、默认 7 天,阈值区间 1~365 天。
-// 上限 365 与「原始结果保留」的上限同量级:再长对告警没有意义(证书最长一般也就 1 年)。
+// 证书与域名到期监控的默认与边界。
 const (
-	DefaultCertExpiryDays = 7
-	MinCertExpiryDays     = 1
-	MaxCertExpiryDays     = 365
+	DefaultCertExpiryDays    = 7
+	MinCertExpiryDays        = 1
+	MaxCertExpiryDays        = 365
+	DefaultCertRepeatHours   = 24
+	DefaultDomainExpiryDays  = 30
+	MinDomainExpiryDays      = 1
+	MaxDomainExpiryDays      = 365
+	DefaultDomainRepeatHours = 24
+	MaxExpiryRepeatHours     = 720
 )
 
-// applyCertConfig 归一化证书到期监控配置(仅 http 类型生效,见 spec)。
-//
-// 默认值:req.CertCheck 为 nil(老客户端/导入缺字段)⇒ 勾选;天数为 0/负 ⇒ 默认 7。
-// 非 http 类型一律关闭并清零 —— 与 push 清空 ipVersion 同款:配置项对它无意义,
-// 不留一个看着生效、实际不生效的值(探测侧也根本不下发这个字段)。
+// applyCertConfig 归一化 SSL 证书到期监控配置:
+//   - ssl: 强制开启;
+//   - http: 默认开启(req.CertCheck == nil ⇒ true);
+//   - download / tcp: 可选附加(默认关闭);
+//   - ping / push / domain: 强制关闭并清零。
 func applyCertConfig(m *store.Monitor, req *monitorReq) error {
-	if m.Type != checkconfig.TypeHTTP {
-		m.CertCheck, m.CertExpiryDays = false, 0
+	switch m.Type {
+	case checkconfig.TypeSSL:
+		m.CertCheck = true
+	case checkconfig.TypeHTTP:
+		m.CertCheck = req.CertCheck == nil || *req.CertCheck
+	case checkconfig.TypeDownload, checkconfig.TypeTCP:
+		m.CertCheck = req.CertCheck != nil && *req.CertCheck
+	default:
+		m.CertCheck, m.CertExpiryDays, m.CertRepeatHours = false, 0, 0
 		return nil
 	}
-	m.CertCheck = req.CertCheck == nil || *req.CertCheck
 	if !m.CertCheck {
-		// 关掉时天数一并清零:接口里不必回一个"关着但记着 30 天"的歧义值;
-		// 重新勾选时前端会给回默认值。
-		m.CertExpiryDays = 0
+		m.CertExpiryDays, m.CertRepeatHours = 0, 0
 		return nil
 	}
 	days := req.CertExpiryDays
@@ -266,8 +314,116 @@ func applyCertConfig(m *store.Monitor, req *monitorReq) error {
 	if days < MinCertExpiryDays || days > MaxCertExpiryDays {
 		return fmt.Errorf("证书到期提醒天数须在 %d~%d 之间", MinCertExpiryDays, MaxCertExpiryDays)
 	}
+	repeat := DefaultCertRepeatHours
+	if req.CertRepeatHours != nil {
+		repeat = *req.CertRepeatHours
+	}
+	if repeat < 0 || repeat > MaxExpiryRepeatHours {
+		return fmt.Errorf("证书重复提醒间隔须在 0~%d 小时之间", MaxExpiryRepeatHours)
+	}
 	m.CertExpiryDays = days
+	m.CertRepeatHours = repeat
 	return nil
+}
+
+func isHTTPSURL(raw string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "https://")
+}
+
+// applyDomainConfig 归一化域名到期监控配置:
+//   - domain: 强制开启;
+//   - http: HTTPS 地址且含有效域名时默认开启(req.DomainCheck == nil ⇒ true),纯 IP/localhost 或明文 HTTP 默认关闭;
+//   - download / tcp / ping / ssl: 可选附加(默认关闭);
+//   - push: 强制关闭。
+func applyDomainConfig(m *store.Monitor, req *monitorReq) error {
+	switch m.Type {
+	case checkconfig.TypeDomain:
+		m.DomainCheck = true
+	case checkconfig.TypeHTTP:
+		if req.DomainCheck != nil {
+			m.DomainCheck = *req.DomainCheck
+		} else {
+			m.DomainCheck = isHTTPSURL(m.URL) && probe.ExtractRootDomain(m.URL) != ""
+		}
+	case checkconfig.TypeDownload, checkconfig.TypeTCP,
+		checkconfig.TypePing, checkconfig.TypeSSL:
+		m.DomainCheck = req.DomainCheck != nil && *req.DomainCheck
+	default:
+		m.DomainCheck, m.DomainExpiryDays, m.DomainRepeatHours = false, 0, 0
+		m.RootDomain, m.DomainManualExpire, m.DomainManualExpireAt = "", false, time.Time{}
+		return nil
+	}
+	if !m.DomainCheck {
+		m.DomainExpiryDays, m.DomainRepeatHours = 0, 0
+		m.RootDomain, m.DomainManualExpire, m.DomainManualExpireAt = "", false, time.Time{}
+		return nil
+	}
+	rawTarget := m.TargetHost
+	if m.Type == checkconfig.TypeHTTP || m.Type == checkconfig.TypeDownload {
+		rawTarget = m.URL
+	}
+	root := probe.ExtractRootDomain(rawTarget)
+	if root == "" {
+		return errors.New("目标不是有效域名(如纯 IP 或 localhost),无法开启域名到期监控")
+	}
+	m.RootDomain = root
+
+	days := req.DomainExpiryDays
+	if days <= 0 {
+		days = DefaultDomainExpiryDays
+	}
+	if days < MinDomainExpiryDays || days > MaxDomainExpiryDays {
+		return fmt.Errorf("域名到期提醒天数须在 %d~%d 之间", MinDomainExpiryDays, MaxDomainExpiryDays)
+	}
+	repeat := DefaultDomainRepeatHours
+	if req.DomainRepeatHours != nil {
+		repeat = *req.DomainRepeatHours
+	}
+	if repeat < 0 || repeat > MaxExpiryRepeatHours {
+		return fmt.Errorf("域名重复提醒间隔须在 0~%d 小时之间", MaxExpiryRepeatHours)
+	}
+	m.DomainExpiryDays = days
+	m.DomainRepeatHours = repeat
+
+	if req.DomainManualExpire != nil && *req.DomainManualExpire {
+		expAt, err := parseManualExpireTime(req.DomainManualExpireAt)
+		if err != nil {
+			return err
+		}
+		m.DomainManualExpire = true
+		m.DomainManualExpireAt = expAt
+	} else {
+		m.DomainManualExpire = false
+		m.DomainManualExpireAt = time.Time{}
+	}
+	return nil
+}
+
+func parseManualExpireTime(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, errors.New("开启手动域名到期时间时必须填写到期日期")
+	}
+	for _, layout := range []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02",
+	} {
+		var (
+			t   time.Time
+			err error
+		)
+		if layout == time.RFC3339 {
+			t, err = time.Parse(layout, s)
+		} else {
+			t, err = time.ParseInLocation(layout, s, time.Local)
+		}
+		if err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, errors.New("手动域名到期时间格式非法(支持 YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss)")
 }
 
 // validateRequestTarget 校验 HTTP 与下载速度监控共用的**请求侧**配置:
@@ -394,6 +550,10 @@ func (a *API) registerMonitorRoutes(group *ghttp.RouterGroup) {
 	group.DELETE("/monitors/{id}", a.deleteMonitor)
 	group.POST("/monitors/{id}/pause", func(r *ghttp.Request) { a.setMonitorEnabled(r, false) })
 	group.POST("/monitors/{id}/resume", func(r *ghttp.Request) { a.setMonitorEnabled(r, true) })
+	// SSL / 域名到期按需检查、手动到期覆盖与告警状态重置。
+	group.POST("/monitors/{id}/check-expiry", a.checkMonitorExpiry)
+	group.PUT("/monitors/{id}/domain-expire", a.setMonitorDomainExpire)
+	group.POST("/monitors/{id}/reset-expiry-alert", a.resetMonitorExpiryAlert)
 }
 
 // listMonitors 监控列表:只给**配置 + 展示状态**,不含状态条(recentRounds)。
@@ -410,10 +570,15 @@ func (a *API) listMonitors(r *ghttp.Request) {
 		return
 	}
 	ids := make([]string, 0, len(list))
+	rootNames := make([]string, 0)
 	for _, m := range list {
 		ids = append(ids, m.ID.Hex())
+		if (m.DomainCheck || m.Type == checkconfig.TypeDomain) && m.RootDomain != "" {
+			rootNames = append(rootNames, m.RootDomain)
+		}
 	}
 	states := a.Store.GetMonitorStatesByIDs(r.Context(), ids)
+	rootDomains, _ := a.Store.GetRootDomainsByNames(r.Context(), rootNames)
 
 	// 行的展示结构:view 是给前端的字段,rank 用于排序。
 	type monitorRow struct {
@@ -432,9 +597,14 @@ func (a *API) listMonitors(r *ghttp.Request) {
 			v["alertState"] = store.MonitorUP
 			v["consecutiveBreaches"] = 0
 		}
-		// 证书状态(仅 http + 开启证书监控时有观测):列表页的证书警示标签用它。
+		// 证书与域名到期状态:列表页标签与详情页卡片均用它。
 		for k, val := range certView(m, states[m.ID.Hex()]) {
 			v[k] = val
+		}
+		if (m.DomainCheck || m.Type == checkconfig.TypeDomain) && m.RootDomain != "" {
+			for k, val := range domainView(m, rootDomains[m.RootDomain]) {
+				v[k] = val
+			}
 		}
 		rows = append(rows, monitorRow{view: v, rank: monitorStateRank(state)})
 	}
@@ -580,17 +750,101 @@ func DisplayState(m *store.Monitor, st *store.MonitorState) string {
 	return st.AlertState
 }
 
-// certView 组装证书状态的展示字段(仅 http 且开启了证书监控时给值,其余为 nil/空)。
-// 列表页据此在监控名后挂一个「证书 N 天」警示标签;详情页据此显示到期信息。
-// certDays 是剩余天数(负数 = 已过期),notAfter 是服务端本地时区文本。
+// certView 组装证书状态的展示字段(开启证书监控的 http / ssl / download / tcp 给值)。
+// 保留既有顶层 certState / certDays / certNotAfter 字段并新增完整 cert 对象。
 func certView(m *store.Monitor, st *store.MonitorState) g.Map {
-	if !m.CertCheck || st == nil || st.LastCertNotAfter.IsZero() {
+	if !m.CertCheck || st == nil {
 		return nil
 	}
-	return g.Map{
+	hasObs := !st.LastCertNotAfter.IsZero() || st.CertError != "" || st.CertIssuer != ""
+	if !hasObs {
+		return nil
+	}
+	days := alert.CertDaysRemaining(st.LastCertNotAfter, time.Now())
+	notAfter := ""
+	if !st.LastCertNotAfter.IsZero() {
+		notAfter = fmtTime(st.LastCertNotAfter)
+	}
+	notBefore := ""
+	if !st.CertNotBefore.IsZero() {
+		notBefore = fmtTime(st.CertNotBefore)
+	}
+	checkedAt := ""
+	if !st.CertCheckedAt.IsZero() {
+		checkedAt = fmtTime(st.CertCheckedAt)
+	}
+	sans := st.CertSANs
+	if sans == nil {
+		sans = []string{}
+	}
+	certObj := g.Map{
+		"state":      st.CertState,
+		"notBefore":  notBefore,
+		"notAfter":   notAfter,
+		"daysLeft":   days,
+		"issuer":     st.CertIssuer,
+		"subject":    st.CertSubject,
+		"sans":       sans,
+		"tlsVersion": st.CertTLSVersion,
+		"error":      st.CertError,
+		"checkedAt":  checkedAt,
+		"alerting":   st.CertAlerting,
+		"alertCount": st.CertAlertCount,
+	}
+	out := g.Map{
 		"certState":    st.CertState,
-		"certDays":     alert.CertDaysRemaining(st.LastCertNotAfter, time.Now()),
-		"certNotAfter": fmtTime(st.LastCertNotAfter),
+		"certDays":     days,
+		"certNotAfter": notAfter,
+		"cert":         certObj,
+	}
+	return out
+}
+
+// domainView 组装根域名到期状态的展示字段(供列表页、详情页使用)。
+func domainView(m *store.Monitor, rd *store.RootDomainState) g.Map {
+	if (!m.DomainCheck && m.Type != checkconfig.TypeDomain) || m.RootDomain == "" {
+		return nil
+	}
+	threshold := m.DomainExpiryDays
+	if threshold <= 0 {
+		threshold = DefaultDomainExpiryDays
+	}
+	domObj := g.Map{
+		"rootDomain":   m.RootDomain,
+		"state":        "",
+		"expireAt":     "",
+		"daysLeft":     0,
+		"createdAt":    "",
+		"registrar":    "",
+		"source":       "",
+		"manualExpire": m.DomainManualExpire,
+		"error":        "",
+		"checkedAt":    "",
+		"alerting":     false,
+		"alertCount":   0,
+	}
+	if rd != nil {
+		st, days := alert.ClassifyDomainStatus(rd.ExpireAt, rd.Error, time.Now(), threshold)
+		domObj["state"] = st
+		domObj["daysLeft"] = days
+		if !rd.ExpireAt.IsZero() {
+			domObj["expireAt"] = fmtTime(rd.ExpireAt)
+		}
+		if !rd.CreatedAtTs.IsZero() {
+			domObj["createdAt"] = fmtTime(rd.CreatedAtTs)
+		}
+		domObj["registrar"] = rd.Registrar
+		domObj["source"] = rd.Source
+		domObj["manualExpire"] = rd.ManualExpire
+		domObj["error"] = rd.Error
+		if !rd.CheckedAt.IsZero() {
+			domObj["checkedAt"] = fmtTime(rd.CheckedAt)
+		}
+		domObj["alerting"] = rd.Alerting
+		domObj["alertCount"] = rd.AlertCount
+	}
+	return g.Map{
+		"domain": domObj,
 	}
 }
 
@@ -604,9 +858,21 @@ func monitorView(m *store.Monitor) g.Map {
 		"expectStatusCodes": m.ExpectStatusCodes,
 		"expectContains":    m.ExpectContains, "expectNotContains": m.ExpectNotContains,
 		"allowInsecureTLS": m.AllowInsecureTLS,
-		// 证书到期监控(仅 http 有值):前端表单回显与列表证书标签门控都用它。
-		"certCheck":          m.CertCheck,
-		"certExpiryDays":     m.CertExpiryDays,
+		// 证书与域名到期监控配置字段。
+		"certCheck":            m.CertCheck,
+		"certExpiryDays":       m.CertExpiryDays,
+		"certRepeatHours":      m.CertRepeatHours,
+		"domainCheck":          m.DomainCheck,
+		"domainExpiryDays":     m.DomainExpiryDays,
+		"domainRepeatHours":    m.DomainRepeatHours,
+		"rootDomain":           m.RootDomain,
+		"domainManualExpire":   m.DomainManualExpire,
+		"domainManualExpireAt": func() string {
+			if m.DomainManualExpireAt.IsZero() {
+				return ""
+			}
+			return fmtTime(m.DomainManualExpireAt)
+		}(),
 		"invertMode":         m.InvertMode,
 		"ipVersion":          m.IPVersion,
 		"jsonPath":           m.JsonPath,
@@ -683,7 +949,37 @@ func (a *API) getMonitor(r *ghttp.Request) {
 	for k, val := range certView(m, st) {
 		view[k] = val
 	}
+	if (m.DomainCheck || m.Type == checkconfig.TypeDomain) && m.RootDomain != "" {
+		rd, _, _ := a.Store.GetRootDomain(r.Context(), m.RootDomain)
+		for k, val := range domainView(m, rd) {
+			view[k] = val
+		}
+	}
 	r.Response.WriteJsonExit(g.Map{"code": 0, "data": view})
+}
+
+func (a *API) syncMonitorDomainOnSave(ctx context.Context, m *store.Monitor) {
+	if (!m.DomainCheck && m.Type != checkconfig.TypeDomain) || m.RootDomain == "" {
+		return
+	}
+	if m.DomainManualExpire && !m.DomainManualExpireAt.IsZero() {
+		now := time.Now()
+		_ = a.Store.UpsertRootDomainSnapshot(ctx, &store.RootDomainState{
+			RootDomain:   m.RootDomain,
+			ExpireAt:     m.DomainManualExpireAt,
+			Source:       "manual",
+			ManualExpire: true,
+			Error:        "",
+			CheckedAt:    now,
+		})
+		if a.Expiry != nil {
+			a.Expiry.EvaluateRootDomainNow(ctx, m.RootDomain)
+		}
+		return
+	}
+	if a.Expiry != nil {
+		a.Expiry.TriggerRootDomainCheckAsync(m.RootDomain)
+	}
 }
 
 func (a *API) createMonitor(r *ghttp.Request) {
@@ -702,6 +998,7 @@ func (a *API) createMonitor(r *ghttp.Request) {
 		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "创建失败"})
 		return
 	}
+	a.syncMonitorDomainOnSave(r.Context(), m)
 	// 新建的监控直接推给浏览器:列表页插入一行,不必整表重拉。
 	a.BroadcastMonitorChanged(r.Context(), m)
 	r.Response.WriteJsonExit(g.Map{"code": 0, "data": monitorView(m)})
@@ -742,9 +1039,22 @@ func (a *API) updateMonitor(r *ghttp.Request) {
 		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "更新失败"})
 		return
 	}
+	// 若从手动到期改回自动查询,清掉根域名的手动标记。
+	if existing.DomainManualExpire && !m.DomainManualExpire && m.RootDomain != "" {
+		if rd, found, _ := a.Store.GetRootDomain(r.Context(), m.RootDomain); found && rd != nil && rd.ManualExpire {
+			rd.ManualExpire = false
+			rd.Source = ""
+			rd.CheckedAt = time.Time{}
+			_ = a.Store.UpsertRootDomainSnapshot(r.Context(), rd)
+		}
+		_ = a.Store.ClearManualDomainExpireByRootDomain(r.Context(), m.RootDomain)
+	}
+	a.syncMonitorDomainOnSave(r.Context(), m)
+	if existing.RootDomain != "" && existing.RootDomain != m.RootDomain {
+		_, _ = a.Store.PruneUnusedRootDomains(r.Context())
+	}
 	a.BroadcastMonitorChanged(r.Context(), m)
-	// 配置改了就该马上按新配置跑一轮,而不是干等满一个周期(周期最大 3600 秒)。
-	// 监控暂停时不建轮(调度器只跑启用中的监控),恢复时会再踢一次。
+	// 配置改了就该马上按新配置跑一轮,而不是干等满一个周期。
 	a.kickRound(m.ID)
 	r.Response.WriteJsonExit(g.Map{"code": 0, "data": monitorView(m)})
 }
@@ -764,8 +1074,148 @@ func (a *API) deleteMonitor(r *ghttp.Request) {
 		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "删除失败"})
 		return
 	}
+	_, _ = a.Store.PruneUnusedRootDomains(r.Context())
 	a.BroadcastMonitorDeleted(id.Hex())
 	r.Response.WriteJsonExit(g.Map{"code": 0, "message": "已删除"})
+}
+
+// checkMonitorExpiry 立即执行 SSL 和/或 域名到期探测(POST /monitors/{id}/check-expiry)。
+func (a *API) checkMonitorExpiry(r *ghttp.Request) {
+	id, ok := a.parseMonitorID(r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Kind string `json:"kind"` // ssl | domain | all
+	}
+	_ = r.Parse(&req)
+	if a.Expiry == nil {
+		r.Response.WriteJsonExit(g.Map{"code": 503, "message": "到期调度器未就绪"})
+		return
+	}
+	if err := a.Expiry.CheckMonitorExpiryNow(r.Context(), id, req.Kind); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			r.Response.WriteJsonExit(g.Map{"code": 404, "message": "监控不存在"})
+			return
+		}
+		r.Response.WriteJsonExit(g.Map{"code": 400, "message": err.Error()})
+		return
+	}
+	m, err := a.Store.FindMonitorByID(r.Context(), id)
+	if err != nil {
+		r.Response.WriteJsonExit(g.Map{"code": 404, "message": "监控不存在"})
+		return
+	}
+	a.BroadcastMonitorChanged(r.Context(), m)
+	st, _, _ := a.Store.GetMonitorState(r.Context(), m.ID)
+	data := g.Map{}
+	for k, v := range certView(m, st) {
+		data[k] = v
+	}
+	if (m.DomainCheck || m.Type == checkconfig.TypeDomain) && m.RootDomain != "" {
+		rd, _, _ := a.Store.GetRootDomain(r.Context(), m.RootDomain)
+		for k, v := range domainView(m, rd) {
+			data[k] = v
+		}
+	}
+	r.Response.WriteJsonExit(g.Map{"code": 0, "data": data})
+}
+
+// setMonitorDomainExpire 手动设置或清除根域名到期时间(PUT /monitors/{id}/domain-expire)。
+func (a *API) setMonitorDomainExpire(r *ghttp.Request) {
+	id, ok := a.parseMonitorID(r)
+	if !ok {
+		return
+	}
+	m, err := a.Store.FindMonitorByID(r.Context(), id)
+	if err != nil {
+		r.Response.WriteJsonExit(g.Map{"code": 404, "message": "监控不存在"})
+		return
+	}
+	if (!m.DomainCheck && m.Type != checkconfig.TypeDomain) || m.RootDomain == "" {
+		r.Response.WriteJsonExit(g.Map{"code": 400, "message": "当前监控未开启域名到期监控"})
+		return
+	}
+	var req struct {
+		ManualExpire bool   `json:"manualExpire"`
+		ExpireAt     string `json:"expireAt"`
+	}
+	if err := r.Parse(&req); err != nil {
+		r.Response.WriteJsonExit(g.Map{"code": 400, "message": "参数不合法"})
+		return
+	}
+	ctx := r.Context()
+	if req.ManualExpire {
+		expAt, err := parseManualExpireTime(req.ExpireAt)
+		if err != nil {
+			r.Response.WriteJsonExit(g.Map{"code": 400, "message": err.Error()})
+			return
+		}
+		m.DomainManualExpire = true
+		m.DomainManualExpireAt = expAt
+		if err := a.Store.UpdateMonitor(ctx, m); err != nil {
+			r.Response.WriteJsonExit(g.Map{"code": 500, "message": "保存失败"})
+			return
+		}
+		if err := a.Store.UpsertRootDomainSnapshot(ctx, &store.RootDomainState{
+			RootDomain:   m.RootDomain,
+			ExpireAt:     expAt,
+			Source:       "manual",
+			ManualExpire: true,
+			Error:        "",
+			CheckedAt:    time.Now(),
+		}); err != nil {
+			r.Response.WriteJsonExit(g.Map{"code": 500, "message": "保存失败"})
+			return
+		}
+		if a.Expiry != nil {
+			a.Expiry.EvaluateRootDomainNow(ctx, m.RootDomain)
+		}
+	} else {
+		_ = a.Store.ClearManualDomainExpireByRootDomain(ctx, m.RootDomain)
+		if rd, found, _ := a.Store.GetRootDomain(ctx, m.RootDomain); found && rd != nil {
+			rd.ManualExpire = false
+			rd.Source = ""
+			rd.CheckedAt = time.Time{}
+			_ = a.Store.UpsertRootDomainSnapshot(ctx, rd)
+		}
+		m.DomainManualExpire = false
+		m.DomainManualExpireAt = time.Time{}
+		if a.Expiry != nil {
+			a.Expiry.TriggerRootDomainCheckAsync(m.RootDomain)
+		}
+	}
+	a.BroadcastMonitorChanged(ctx, m)
+	rd, _, _ := a.Store.GetRootDomain(ctx, m.RootDomain)
+	r.Response.WriteJsonExit(g.Map{"code": 0, "data": domainView(m, rd)})
+}
+
+// resetMonitorExpiryAlert 重置证书或域名的重复告警状态(POST /monitors/{id}/reset-expiry-alert)。
+func (a *API) resetMonitorExpiryAlert(r *ghttp.Request) {
+	id, ok := a.parseMonitorID(r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Kind string `json:"kind"` // ssl | domain | all
+	}
+	_ = r.Parse(&req)
+	if a.Expiry == nil {
+		r.Response.WriteJsonExit(g.Map{"code": 503, "message": "到期调度器未就绪"})
+		return
+	}
+	if err := a.Expiry.ResetExpiryAlert(r.Context(), id, req.Kind); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			r.Response.WriteJsonExit(g.Map{"code": 404, "message": "监控不存在"})
+			return
+		}
+		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "重置失败"})
+		return
+	}
+	if m, err := a.Store.FindMonitorByID(r.Context(), id); err == nil {
+		a.BroadcastMonitorChanged(r.Context(), m)
+	}
+	r.Response.WriteJsonExit(g.Map{"code": 0, "message": "已重置告警状态"})
 }
 
 func (a *API) setMonitorEnabled(r *ghttp.Request, enabled bool) {
@@ -866,6 +1316,7 @@ func (a *API) batchMonitors(r *ghttp.Request) {
 			r.Response.WriteJsonExit(g.Map{"code": 500, "message": "批量删除失败"})
 			return
 		}
+		_, _ = a.Store.PruneUnusedRootDomains(ctx)
 		hexes := make([]string, 0, len(ids))
 		for _, id := range ids {
 			hexes = append(hexes, id.Hex())

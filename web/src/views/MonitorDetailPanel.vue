@@ -73,9 +73,83 @@ let offs: (() => void)[] = []
 // 下载速度监控:整个页面的判定口径从「成功率」换成「速度」——
 // 摘要、区间汇总、趋势曲线与轮次时间线都按 monitor.speedUnit 展示。
 const isDownload = computed(() => monitor.value?.type === 'download')
-// 外部上报(push)的摘要口径(没有可用率阈值,只说连续失败轮数)在 MonitorDetailTags 里,
-// 这里不再需要 isPush —— 面板正文只关心"下载速度"这一种口径差异。
 const speedUnit = computed<string>(() => monitor.value?.speedUnit || 'KB/s')
+const showCertCard = computed(() => !!monitor.value?.certCheck)
+const showDomainCard = computed(() => !!(monitor.value?.domainCheck || monitor.value?.type === 'domain'))
+const checkingSsl = ref(false)
+const checkingDomain = ref(false)
+const resettingCertAlert = ref(false)
+const resettingDomainAlert = ref(false)
+const manualDialogVisible = ref(false)
+const manualExpireDate = ref('')
+const savingManualExpire = ref(false)
+
+function expiryStatusMeta(st?: string): { type: 'success' | 'warning' | 'danger' | 'info'; text: string } {
+  switch (st) {
+    case 'OK': return { type: 'success', text: t('monitorDetail.expiryStatusOk') }
+    case 'EXPIRING': return { type: 'warning', text: t('monitorDetail.expiryStatusExpiring') }
+    case 'EXPIRED': return { type: 'danger', text: t('monitorDetail.expiryStatusExpired') }
+    case 'ERROR': return { type: 'danger', text: t('monitorDetail.expiryStatusError') }
+    default: return { type: 'info', text: t('monitorDetail.expiryStatusPending') }
+  }
+}
+
+function domainSourceLabel(src?: string): string {
+  switch ((src || '').toLowerCase()) {
+    case 'rdap': return t('monitorDetail.sourceRdap')
+    case 'whois': return t('monitorDetail.sourceWhois')
+    case 'manual': return t('monitorDetail.sourceManual')
+    default: return t('common.none')
+  }
+}
+
+async function checkExpiryNow(kind: 'ssl' | 'domain') {
+  if (!monitor.value) return
+  if (kind === 'ssl') checkingSsl.value = true
+  else checkingDomain.value = true
+  try {
+    await http.post(`/monitors/${props.monitorId}/check-expiry`, { kind })
+    ElMessage.success(t('monitorDetail.expiryCheckDone'))
+    await load()
+  } catch { /* 拦截器已提示 */ } finally {
+    if (kind === 'ssl') checkingSsl.value = false
+    else checkingDomain.value = false
+  }
+}
+
+async function resetExpiryAlert(kind: 'ssl' | 'domain') {
+  if (kind === 'ssl') resettingCertAlert.value = true
+  else resettingDomainAlert.value = true
+  try {
+    await http.post(`/monitors/${props.monitorId}/reset-expiry-alert`, { kind })
+    ElMessage.success(t('monitorDetail.resetAlertDone'))
+    await load()
+  } catch { /* 拦截器已提示 */ } finally {
+    if (kind === 'ssl') resettingCertAlert.value = false
+    else resettingDomainAlert.value = false
+  }
+}
+
+function openManualExpireDialog() {
+  const raw = monitor.value?.domain?.expireAt || monitor.value?.domainManualExpireAt || ''
+  manualExpireDate.value = raw ? String(raw).slice(0, 10) : ''
+  manualDialogVisible.value = true
+}
+
+async function saveManualExpire(enable: boolean) {
+  savingManualExpire.value = true
+  try {
+    await http.put(`/monitors/${props.monitorId}/domain-expire`, {
+      manualExpire: enable,
+      expireAt: enable ? manualExpireDate.value : '',
+    })
+    manualDialogVisible.value = false
+    ElMessage.success(t(enable ? 'monitorDetail.manualExpireSaved' : 'monitorDetail.manualExpireCleared'))
+    await load()
+  } catch { /* 拦截器已提示 */ } finally {
+    savingManualExpire.value = false
+  }
+}
 
 // 趋势图上的阈值虚线:取监控配置里的阈值,单位与主曲线一致 ——
 // 可用率监控是 %(阈值本身就是 0~100),下载速度监控是监控配置的单位
@@ -200,6 +274,16 @@ onMounted(() => {
       if (d?.monitorId === mid) load()
     }),
     onRealtime('monitor_flipped', () => load()),
+    onRealtime('cert_flipped', (data) => {
+      const d = data as { monitorId?: string }
+      if (d?.monitorId === mid) load()
+    }),
+    onRealtime('domain_flipped', (data) => {
+      const d = data as { monitorIds?: string[]; rootDomain?: string }
+      if (d?.monitorIds?.includes(mid) || (monitor.value?.rootDomain && d?.rootDomain === monitor.value.rootDomain)) {
+        load()
+      }
+    }),
   ]
   timer = window.setInterval(load, 30000) // 兜底;WS 掉线时恢复 5s
 })
@@ -295,6 +379,201 @@ function stateTag(r: TimelineRow) {
         </i18n-t>
       </div>
     </el-alert>
+
+    <!-- SSL 证书详情与域名到期详情卡片 -->
+    <el-row v-if="showCertCard || showDomainCard" :gutter="16" align="top">
+      <el-col v-if="showCertCard" :xs="24" :lg="showDomainCard ? 12 : 24" class="expiry-col">
+        <div class="um-surface expiry-card">
+          <div class="expiry-card-head">
+            <div class="section-heading">
+              <h4>{{ t('monitorDetail.certCardTitle') }}</h4>
+              <el-tag
+                size="small"
+                disable-transitions
+                :type="expiryStatusMeta(monitor?.cert?.state || monitor?.certState).type"
+              >
+                {{ expiryStatusMeta(monitor?.cert?.state || monitor?.certState).text }}
+              </el-tag>
+            </div>
+            <div class="expiry-actions">
+              <el-button
+                v-if="monitor?.cert?.alerting"
+                size="small"
+                :loading="resettingCertAlert"
+                @click="resetExpiryAlert('ssl')"
+              >
+                {{ t('monitorDetail.resetAlert') }}
+              </el-button>
+              <el-button size="small" type="primary" plain :loading="checkingSsl" @click="checkExpiryNow('ssl')">
+                {{ t('monitorDetail.checkSslNow') }}
+              </el-button>
+            </div>
+          </div>
+          <div v-if="monitor?.cert" class="expiry-grid">
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldDaysLeft') }}</span>
+              <span class="expiry-val um-tabular">
+                {{ monitor.cert.notAfter ? t('monitorDetail.fieldDaysValue', { days: monitor.cert.daysLeft ?? 0 }) : t('common.none') }}
+              </span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldTlsVersion') }}</span>
+              <span class="expiry-val um-mono">{{ monitor.cert.tlsVersion || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldNotBefore') }}</span>
+              <span class="expiry-val um-mono um-tabular">{{ monitor.cert.notBefore || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldNotAfter') }}</span>
+              <span class="expiry-val um-mono um-tabular">{{ monitor.cert.notAfter || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldSubject') }}</span>
+              <span class="expiry-val um-mono">{{ monitor.cert.subject || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldIssuer') }}</span>
+              <span class="expiry-val">{{ monitor.cert.issuer || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldCheckedAt') }}</span>
+              <span class="expiry-val um-mono um-tabular">{{ monitor.cert.checkedAt || t('common.none') }}</span>
+            </div>
+            <div v-if="monitor.cert.alertCount > 0" class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldAlertCount') }}</span>
+              <span class="expiry-val um-tabular">{{ monitor.cert.alertCount }}</span>
+            </div>
+            <div v-if="monitor.cert.sans?.length" class="expiry-item expiry-item--full">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldSans') }}</span>
+              <div class="san-list">
+                <el-tag v-for="san in monitor.cert.sans" :key="san" size="small" type="info" effect="plain" class="um-mono">
+                  {{ san }}
+                </el-tag>
+              </div>
+            </div>
+            <div v-if="monitor.cert.error" class="expiry-item expiry-item--full">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldError') }}</span>
+              <span class="expiry-val expiry-err">{{ monitor.cert.error }}</span>
+            </div>
+          </div>
+          <p v-else class="expiry-empty">{{ t('monitorDetail.noCertData') }}</p>
+        </div>
+      </el-col>
+
+      <el-col v-if="showDomainCard" :xs="24" :lg="showCertCard ? 12 : 24" class="expiry-col">
+        <div class="um-surface expiry-card">
+          <div class="expiry-card-head">
+            <div class="section-heading">
+              <h4>{{ t('monitorDetail.domainCardTitle') }}</h4>
+              <el-tag
+                size="small"
+                disable-transitions
+                :type="expiryStatusMeta(monitor?.domain?.state).type"
+              >
+                {{ expiryStatusMeta(monitor?.domain?.state).text }}
+              </el-tag>
+            </div>
+            <div class="expiry-actions">
+              <el-button
+                v-if="monitor?.domain?.alerting"
+                size="small"
+                :loading="resettingDomainAlert"
+                @click="resetExpiryAlert('domain')"
+              >
+                {{ t('monitorDetail.resetAlert') }}
+              </el-button>
+              <el-button size="small" @click="openManualExpireDialog">
+                {{ t('monitorDetail.setManualExpire') }}
+              </el-button>
+              <el-button size="small" type="primary" plain :loading="checkingDomain" @click="checkExpiryNow('domain')">
+                {{ t('monitorDetail.checkDomainNow') }}
+              </el-button>
+            </div>
+          </div>
+          <div v-if="monitor?.domain && (monitor.domain.expireAt || monitor.domain.error || monitor.domain.checkedAt)" class="expiry-grid">
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldRootDomain') }}</span>
+              <span class="expiry-val um-mono">{{ monitor.domain.rootDomain || monitor.rootDomain }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldDaysLeft') }}</span>
+              <span class="expiry-val um-tabular">
+                {{ monitor.domain.expireAt ? t('monitorDetail.fieldDaysValue', { days: monitor.domain.daysLeft ?? 0 }) : t('common.none') }}
+              </span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldExpireAt') }}</span>
+              <span class="expiry-val um-mono um-tabular">{{ monitor.domain.expireAt || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldCreatedAt') }}</span>
+              <span class="expiry-val um-mono um-tabular">{{ monitor.domain.createdAt || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldRegistrar') }}</span>
+              <span class="expiry-val">{{ monitor.domain.registrar || t('common.none') }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldSource') }}</span>
+              <span class="expiry-val">{{ domainSourceLabel(monitor.domain.source) }}</span>
+            </div>
+            <div class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldCheckedAt') }}</span>
+              <span class="expiry-val um-mono um-tabular">{{ monitor.domain.checkedAt || t('common.none') }}</span>
+            </div>
+            <div v-if="monitor.domain.alertCount > 0" class="expiry-item">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldAlertCount') }}</span>
+              <span class="expiry-val um-tabular">{{ monitor.domain.alertCount }}</span>
+            </div>
+            <div v-if="monitor.domain.error" class="expiry-item expiry-item--full">
+              <span class="expiry-lbl">{{ t('monitorDetail.fieldError') }}</span>
+              <span class="expiry-val expiry-err">{{ monitor.domain.error }}</span>
+            </div>
+          </div>
+          <p v-else class="expiry-empty">{{ t('monitorDetail.noDomainData') }}</p>
+        </div>
+      </el-col>
+    </el-row>
+
+    <el-dialog
+      v-model="manualDialogVisible"
+      :title="t('monitorDetail.manualExpireDialogTitle')"
+      width="420px"
+      append-to-body
+    >
+      <el-form label-width="auto">
+        <el-form-item :label="t('monitorDetail.manualExpireDateLabel')">
+          <el-date-picker
+            v-model="manualExpireDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            style="width:100%"
+            :placeholder="t('monitorDetail.manualExpireDatePlaceholder')"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button
+          v-if="monitor?.domain?.manualExpire"
+          type="warning"
+          plain
+          :loading="savingManualExpire"
+          @click="saveManualExpire(false)"
+        >
+          {{ t('monitorDetail.clearManualExpire') }}
+        </el-button>
+        <el-button @click="manualDialogVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button
+          type="primary"
+          :disabled="!manualExpireDate"
+          :loading="savingManualExpire"
+          @click="saveManualExpire(true)"
+        >
+          {{ t('common.save') }}
+        </el-button>
+      </template>
+    </el-dialog>
 
     <div class="um-surface trend-surface">
       <div class="trend-bar">
@@ -581,5 +860,64 @@ function stateTag(r: TimelineRow) {
   margin: 4px 0 0;
   min-height: 34px;
   line-height: 1.45;
+}
+.expiry-col {
+  margin-bottom: 4px;
+}
+.expiry-card {
+  padding: 14px 18px;
+}
+.expiry-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--um-border-subtle);
+}
+.expiry-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.expiry-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 16px;
+  margin-top: 12px;
+}
+.expiry-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.expiry-item--full {
+  grid-column: 1 / -1;
+}
+.expiry-lbl {
+  font-size: 11.5px;
+  color: var(--um-text-muted);
+}
+.expiry-val {
+  font-size: 13px;
+  color: var(--um-text-strong);
+  word-break: break-all;
+}
+.expiry-err {
+  color: var(--el-color-danger);
+}
+.san-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.expiry-empty {
+  margin: 12px 0 2px;
+  font-size: 12.5px;
+  color: var(--um-text-muted);
 }
 </style>

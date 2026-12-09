@@ -30,6 +30,8 @@ func (a *API) registerSettingsRoutes(group *ghttp.RouterGroup) {
 	group.PUT("/settings/notify-templates", a.setNotifyTemplates)
 	// 节点掉线推送的延迟确认秒数(0–3600,0 = 立即;见 internal/agentnotify)。
 	group.PUT("/settings/agent-offline-notify", a.setAgentOfflineNotifySeconds)
+	// 域名到期后台检查周期(小时,1–168,默认 12)。
+	group.PUT("/settings/domain-check-interval", a.setDomainCheckIntervalHours)
 	// 安全(设置页「安全」标签):查看与修改后台登录账号密码。
 	group.GET("/settings/account", a.getAccount)
 	group.PUT("/settings/account", a.updateAccount)
@@ -75,6 +77,9 @@ func (a *API) getSettings(r *ghttp.Request) {
 		// 节点掉线推送的延迟确认秒数与取值范围(前端输入框的上下限据此生成)。
 		"agentOfflineNotifySeconds": store.NormalizeAgentOfflineNotifySeconds(st.AgentOfflineNotifySeconds),
 		"agentOfflineNotifyMax":     store.MaxAgentOfflineNotifySeconds,
+		"domainCheckIntervalHours":  store.NormalizeDomainCheckIntervalHours(st.DomainCheckIntervalHours),
+		"domainCheckIntervalMin":    store.MinDomainCheckIntervalHours,
+		"domainCheckIntervalMax":    store.MaxDomainCheckIntervalHours,
 		"enrollmentKey":             st.EnrollmentKey,
 		"notifyTemplates":           notifytmpl.Resolve(st.NotifyTemplates),
 		"notifyPlaceholders":        notifytmpl.Placeholders,
@@ -308,6 +313,27 @@ func (a *API) setAgentOfflineNotifySeconds(r *ghttp.Request) {
 	}
 	r.Response.WriteJsonExit(g.Map{"code": 0, "message": "已保存", "data": g.Map{
 		"agentOfflineNotifySeconds": req.AgentOfflineNotifySeconds,
+	}})
+}
+
+// setDomainCheckIntervalHours 保存根域名到期后台检查周期(小时,1~168,默认 12)。
+func (a *API) setDomainCheckIntervalHours(r *ghttp.Request) {
+	var req struct {
+		DomainCheckIntervalHours int `json:"domainCheckIntervalHours"`
+	}
+	if err := r.Parse(&req); err != nil ||
+		req.DomainCheckIntervalHours < store.MinDomainCheckIntervalHours ||
+		req.DomainCheckIntervalHours > store.MaxDomainCheckIntervalHours {
+		r.Response.WriteJsonExit(g.Map{"code": 400, "message": "域名检查周期须在 " +
+			strconv.Itoa(store.MinDomainCheckIntervalHours) + "~" + strconv.Itoa(store.MaxDomainCheckIntervalHours) + " 小时之间"})
+		return
+	}
+	if err := a.Store.UpdateDomainCheckIntervalHours(r.Context(), req.DomainCheckIntervalHours); err != nil {
+		r.Response.WriteJsonExit(g.Map{"code": 500, "message": "更新失败"})
+		return
+	}
+	r.Response.WriteJsonExit(g.Map{"code": 0, "message": "已保存", "data": g.Map{
+		"domainCheckIntervalHours": req.DomainCheckIntervalHours,
 	}})
 }
 

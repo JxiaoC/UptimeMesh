@@ -29,6 +29,8 @@ export default {
       AGENT_UP: '节点恢复',
       CERT_EXPIRING: '证书到期',
       CERT_RENEWED: '证书恢复',
+      DOMAIN_EXPIRING: '域名到期',
+      DOMAIN_RENEWED: '域名恢复',
     },
     // 尝试次数(重试过的才提示):「重试 N 次」指首次之外又试了 N 次。
     attemptsN: '共尝试 {n} 次',

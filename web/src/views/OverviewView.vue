@@ -12,6 +12,25 @@ import UmIcon from '../components/UmIcon.vue'
 
 interface AgentTile { agentId: string; ok: boolean; latencyMs: number; error: string }
 interface AgentFull { id: string; name: string; status: string; online: boolean }
+interface OverviewCertSummary {
+  state: string
+  notAfter?: string
+  daysLeft: number
+  issuer?: string
+  thresholdDays?: number
+  error?: string
+}
+interface OverviewDomainSummary {
+  rootDomain: string
+  state: string
+  expireAt?: string
+  daysLeft: number
+  registrar?: string
+  source?: string
+  manualExpire?: boolean
+  thresholdDays?: number
+  error?: string
+}
 interface OverviewItem {
   id: string; name: string; type: string; enabled: boolean; url: string; period: number
   group?: string
@@ -26,6 +45,8 @@ interface OverviewItem {
   /** 下载速度监控:最近一轮平均速度(KB/s 与配置单位两份) */
   lastSpeedKbps?: number
   lastSpeed?: number
+  cert?: OverviewCertSummary
+  domain?: OverviewDomainSummary
   agents: AgentTile[]
 }
 /** 总览页「最近状态变动记录」的一行:比详情页那张变动表轻,只带变动本身与监控身份。 */
@@ -85,7 +106,12 @@ interface MonitorRowPush {
   method?: string
   targetHost?: string
   port?: number
+  rootDomain?: string
   displayState?: string
+  certCheck?: boolean
+  domainCheck?: boolean
+  cert?: OverviewCertSummary
+  domain?: OverviewDomainSummary
 }
 
 const { t, locale: i18nLocale } = useI18n()
@@ -228,6 +254,8 @@ function upsertMonitors(list: MonitorRowPush[]) {
         speedUnit: row.speedUnit, thresholdValue: thresholdValueOf(row),
         displayState: row.displayState || 'UNKNOWN', latencyMs: 0,
         availability24h: null, availability7d: null, availability30d: null,
+        cert: row.cert,
+        domain: row.domain,
         agents: [],
       })
       continue
@@ -243,6 +271,10 @@ function upsertMonitors(list: MonitorRowPush[]) {
     cur.thresholdValue = thresholdValueOf(row)
     cur.url = targetOf(row)
     if (row.displayState) cur.displayState = row.displayState
+    if (row.cert !== undefined) cur.cert = row.cert
+    else if (row.certCheck === false) cur.cert = undefined
+    if (row.domain !== undefined) cur.domain = row.domain
+    else if (row.domainCheck === false && row.type !== 'domain') cur.domain = undefined
   }
   rows.value = next
 }
@@ -261,7 +293,9 @@ function removeMonitors(ids: string[]) {
 function targetOf(row: MonitorRowPush): string {
   if (row.type === 'http' || row.type === 'download') return row.url || ''
   if (row.type === 'tcp') return `${row.targetHost || ''}:${row.port || ''}`
-  return ''
+  if (row.type === 'ssl') return row.port && row.port !== 443 ? `${row.targetHost || ''}:${row.port}` : (row.targetHost || '')
+  if (row.type === 'domain') return row.rootDomain || row.targetHost || ''
+  return row.targetHost || ''
 }
 
 // thresholdValueOf 下载速度监控的阈值(换算成 KB/s):卡片按同单位与最新速度比较。
@@ -358,6 +392,57 @@ onMounted(() => {
     onRealtime('agent_changed', () => {
       nodesDirty = true
       scheduleFlush()
+    }),
+    onRealtime('cert_flipped', (d) => {
+      const p = d as {
+        monitorId?: string
+        certState?: string
+        certDays?: number
+        certNotAfter?: string
+        issuer?: string
+        certThreshold?: number
+        error?: string
+      }
+      const row = rows.value.find((m) => m.id === p.monitorId)
+      if (row) {
+        row.cert = {
+          state: p.certState || '',
+          daysLeft: p.certDays ?? 0,
+          notAfter: p.certNotAfter,
+          issuer: p.issuer ?? row.cert?.issuer,
+          thresholdDays: p.certThreshold ?? row.cert?.thresholdDays,
+          error: p.error,
+        }
+      }
+    }),
+    onRealtime('domain_flipped', (d) => {
+      const p = d as {
+        rootDomain?: string
+        monitorIds?: string[]
+        state?: string
+        daysLeft?: number
+        expireAt?: string
+        registrar?: string
+        source?: string
+        manualExpire?: boolean
+        error?: string
+      }
+      const idSet = new Set(p.monitorIds || [])
+      for (const row of rows.value) {
+        if (idSet.has(row.id) || (row.domain?.rootDomain && row.domain.rootDomain === p.rootDomain)) {
+          row.domain = {
+            rootDomain: p.rootDomain || row.domain?.rootDomain || '',
+            state: p.state || '',
+            daysLeft: p.daysLeft ?? 0,
+            expireAt: p.expireAt,
+            registrar: p.registrar ?? row.domain?.registrar,
+            source: p.source ?? row.domain?.source,
+            manualExpire: p.manualExpire ?? row.domain?.manualExpire,
+            thresholdDays: row.domain?.thresholdDays,
+            error: p.error,
+          }
+        }
+      }
     }),
   ]
   startPolling(connected.value)
@@ -497,6 +582,138 @@ const emptyText = computed(() =>
     : t('overview.empty'),
 )
 
+interface ExpiringCertRow {
+  monitorId: string
+  name: string
+  target: string
+  state: 'EXPIRED' | 'EXPIRING'
+  daysLeft: number
+  notAfter: string
+  issuer: string
+  thresholdDays?: number
+}
+
+interface ExpiringDomainRow {
+  rootDomain: string
+  primaryMonitorId: string
+  monitors: { id: string; name: string }[]
+  state: 'EXPIRED' | 'EXPIRING'
+  daysLeft: number
+  expireAt: string
+  registrar: string
+  source: string
+  manualExpire: boolean
+}
+
+// 即将到期的 SSL 列表:仅统计启用中的监控,包含已过期(EXPIRED)与即将到期(EXPIRING),
+// 按剩余天数升序排列(最紧急的置顶)。
+const expiringCerts = computed<ExpiringCertRow[]>(() => {
+  const list: ExpiringCertRow[] = []
+  for (const m of items.value) {
+    const c = m.cert
+    if (!c || (c.state !== 'EXPIRED' && c.state !== 'EXPIRING')) continue
+    list.push({
+      monitorId: m.id,
+      name: m.name,
+      target: m.url,
+      state: c.state,
+      daysLeft: c.daysLeft,
+      notAfter: c.notAfter || '',
+      issuer: c.issuer || '',
+      thresholdDays: c.thresholdDays,
+    })
+  }
+  return list.sort((a, b) => {
+    if (a.daysLeft !== b.daysLeft) return a.daysLeft - b.daysLeft
+    if (a.state !== b.state) return a.state === 'EXPIRED' ? -1 : 1
+    return a.name.localeCompare(b.name)
+  })
+})
+
+// 即将到期的域名列表:按 eTLD+1 根域名去重聚合(多个子域名监控共用一条),
+// 优先将独立 domain 监控作为点击详情入口,否则取第一条关联监控。
+const expiringDomains = computed<ExpiringDomainRow[]>(() => {
+  const byRoot = new Map<string, ExpiringDomainRow & { hasStandalone: boolean }>()
+  for (const m of items.value) {
+    const d = m.domain
+    if (!d || !d.rootDomain || (d.state !== 'EXPIRED' && d.state !== 'EXPIRING')) continue
+    const key = d.rootDomain.toLowerCase()
+    const existing = byRoot.get(key)
+    if (!existing) {
+      byRoot.set(key, {
+        rootDomain: d.rootDomain,
+        primaryMonitorId: m.id,
+        monitors: [{ id: m.id, name: m.name }],
+        state: d.state,
+        daysLeft: d.daysLeft,
+        expireAt: d.expireAt || '',
+        registrar: d.registrar || '',
+        source: d.source || '',
+        manualExpire: !!d.manualExpire,
+        hasStandalone: m.type === 'domain',
+      })
+      continue
+    }
+    existing.monitors.push({ id: m.id, name: m.name })
+    if (m.type === 'domain' && !existing.hasStandalone) {
+      existing.primaryMonitorId = m.id
+      existing.hasStandalone = true
+    }
+    if (d.state === 'EXPIRED') existing.state = 'EXPIRED'
+    if (d.daysLeft < existing.daysLeft) existing.daysLeft = d.daysLeft
+    if (!existing.expireAt && d.expireAt) existing.expireAt = d.expireAt
+    if (!existing.registrar && d.registrar) existing.registrar = d.registrar
+    if (d.manualExpire) existing.manualExpire = true
+  }
+  return [...byRoot.values()].sort((a, b) => {
+    if (a.daysLeft !== b.daysLeft) return a.daysLeft - b.daysLeft
+    if (a.state !== b.state) return a.state === 'EXPIRED' ? -1 : 1
+    return a.rootDomain.localeCompare(b.rootDomain)
+  })
+})
+
+function expiryRowClass({ row }: { row: { state: string } }): string {
+  return row.state === 'EXPIRED' ? 'row-expired' : 'row-expiring'
+}
+
+function expiryDaysTagText(state: string, daysLeft: number): string {
+  if (state === 'EXPIRED') {
+    return daysLeft < 0
+      ? t('overview.expiredDaysTag', { days: Math.abs(daysLeft) })
+      : t('overview.expiredTag')
+  }
+  return t('overview.daysLeftTag', { days: Math.max(0, daysLeft) })
+}
+
+function sslExpiryTip(row: ExpiringCertRow): string {
+  const parts: string[] = []
+  if (row.notAfter) parts.push(`${t('overview.columnExpireAt')}: ${row.notAfter}`)
+  if (row.issuer) parts.push(t('overview.sslTooltipIssuer', { issuer: row.issuer }))
+  return parts.join(' · ')
+}
+
+function openExpiringCert(row: ExpiringCertRow) {
+  openDetail(row.monitorId)
+}
+
+function openExpiringDomain(row: ExpiringDomainRow) {
+  openDetail(row.primaryMonitorId)
+}
+
+function domainMonitorNames(row: ExpiringDomainRow): string {
+  return row.monitors.map((x) => x.name).join(', ')
+}
+
+function domainExpiryTip(row: ExpiringDomainRow): string {
+  const parts: string[] = []
+  if (row.expireAt) parts.push(`${t('overview.columnExpireAt')}: ${row.expireAt}`)
+  if (row.registrar) parts.push(t('overview.domainTooltipRegistrar', { registrar: row.registrar }))
+  if (row.monitors.length) {
+    parts.push(t('overview.domainTooltipMonitors', { names: domainMonitorNames(row) }))
+  }
+  return parts.join(' · ')
+}
+
 // 按分组聚合:命名分组按名称排序在前,未分组(空)殿后。
 // 组内按严重度重排(见 sortBySeverity):分组是"这些监控归谁管"的容器,
 // 排序回答"组里谁最需要先看",两者互不冲突,故不取消分组。
@@ -595,6 +812,120 @@ function pct(part: number, total: number): string {
           <span class="seg unknown" :style="{ width: pct(monitorCounts.unknown, monitorCounts.total) }" />
           <span class="seg paused" :style="{ width: pct(monitorCounts.paused, monitorCounts.total) }" />
         </div>
+      </el-card>
+    </div>
+
+    <div class="expiry-row">
+      <el-card shadow="never" class="expiry-card">
+        <template #header>
+          <div class="stats-head">
+            <UmIcon name="shield" :size="16" class="head-ico" />
+            <b>{{ t('overview.expiringSslTitle') }}</b>
+            <span class="stats-total um-tabular" :class="{ 'is-alert': expiringCerts.length > 0 }">
+              {{ t('overview.expiringCount', { count: expiringCerts.length }) }}
+            </span>
+          </div>
+        </template>
+        <el-table
+          :data="expiringCerts"
+          size="small"
+          max-height="260"
+          :empty-text="t('overview.expiringSslEmpty')"
+          :row-class-name="expiryRowClass"
+          @row-click="openExpiringCert"
+        >
+          <el-table-column :label="t('overview.columnMonitor')" min-width="180">
+            <template #default="{ row }">
+              <div class="expiry-cell">
+                <span class="expiry-dot" :class="row.state === 'EXPIRED' ? 'expired' : 'expiring'" />
+                <div class="expiry-main">
+                  <span class="expiry-name" :title="row.name">{{ row.name }}</span>
+                  <span v-if="row.target" class="expiry-sub um-mono" :title="row.target">{{ row.target }}</span>
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('overview.columnExpireAt')" width="164">
+            <template #default="{ row }">
+              <span class="change-time um-mono um-tabular">{{ row.notAfter || t('common.none') }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('overview.columnDaysLeft')" width="118">
+            <template #default="{ row }">
+              <div @mouseleave="hideTip">
+                <el-tag
+                  size="small"
+                  disable-transitions
+                  :type="row.state === 'EXPIRED' ? 'danger' : 'warning'"
+                  @mouseenter="sslExpiryTip(row) && showTip($event.currentTarget, sslExpiryTip(row))"
+                >
+                  {{ expiryDaysTagText(row.state, row.daysLeft) }}
+                </el-tag>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-card>
+
+      <el-card shadow="never" class="expiry-card">
+        <template #header>
+          <div class="stats-head">
+            <UmIcon name="globe" :size="16" class="head-ico" />
+            <b>{{ t('overview.expiringDomainTitle') }}</b>
+            <span class="stats-total um-tabular" :class="{ 'is-alert': expiringDomains.length > 0 }">
+              {{ t('overview.expiringCount', { count: expiringDomains.length }) }}
+            </span>
+          </div>
+        </template>
+        <el-table
+          :data="expiringDomains"
+          size="small"
+          max-height="260"
+          :empty-text="t('overview.expiringDomainEmpty')"
+          :row-class-name="expiryRowClass"
+          @row-click="openExpiringDomain"
+        >
+          <el-table-column :label="t('overview.columnDomain')" min-width="180">
+            <template #default="{ row }">
+              <div class="expiry-cell">
+                <span class="expiry-dot" :class="row.state === 'EXPIRED' ? 'expired' : 'expiring'" />
+                <div class="expiry-main">
+                  <div class="expiry-domain-line">
+                    <span class="expiry-name um-mono" :title="row.rootDomain">{{ row.rootDomain }}</span>
+                    <el-tag v-if="row.manualExpire" size="small" type="info" effect="plain" disable-transitions>
+                      {{ t('overview.manualTag') }}
+                    </el-tag>
+                  </div>
+                  <span
+                    class="expiry-sub"
+                    :title="domainMonitorNames(row)"
+                  >
+                    {{ row.monitors.length > 1 ? t('overview.linkedMonitors', { count: row.monitors.length }) : row.monitors[0]?.name }}
+                  </span>
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('overview.columnExpireAt')" width="164">
+            <template #default="{ row }">
+              <span class="change-time um-mono um-tabular">{{ row.expireAt || t('common.none') }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column :label="t('overview.columnDaysLeft')" width="118">
+            <template #default="{ row }">
+              <div @mouseleave="hideTip">
+                <el-tag
+                  size="small"
+                  disable-transitions
+                  :type="row.state === 'EXPIRED' ? 'danger' : 'warning'"
+                  @mouseenter="domainExpiryTip(row) && showTip($event.currentTarget, domainExpiryTip(row))"
+                >
+                  {{ expiryDaysTagText(row.state, row.daysLeft) }}
+                </el-tag>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
       </el-card>
     </div>
 
@@ -697,6 +1028,10 @@ function pct(part: number, total: number): string {
               lastMetricText(m),
               m.latencyMs,
               m.agents,
+              m.cert?.state,
+              m.cert?.daysLeft,
+              m.domain?.state,
+              m.domain?.daysLeft,
               i18nLocale,
               agentsStore.version,
             ]"
@@ -707,6 +1042,24 @@ function pct(part: number, total: number): string {
             <div class="card-head">
               <span class="dot" :class="cardState(m).toLowerCase()" />
               <b :title="m.name">{{ m.name }}</b>
+              <el-tag
+                v-if="m.cert && (m.cert.state === 'EXPIRED' || m.cert.state === 'EXPIRING' || m.cert.state === 'ERROR' || (m.type === 'ssl' && m.cert.state === 'OK'))"
+                size="small"
+                disable-transitions
+                :type="m.cert.state === 'OK' ? 'success' : (m.cert.state === 'EXPIRING' ? 'warning' : 'danger')"
+                class="card-state-tag"
+              >
+                {{ m.cert.state === 'EXPIRED' ? t('monitors.certTagExpired') : m.cert.state === 'ERROR' ? t('monitors.certTagError') : t('monitors.certTag', { days: m.cert.daysLeft }) }}
+              </el-tag>
+              <el-tag
+                v-if="m.domain && (m.domain.state === 'EXPIRED' || m.domain.state === 'EXPIRING' || m.domain.state === 'ERROR' || (m.type === 'domain' && m.domain.state === 'OK'))"
+                size="small"
+                disable-transitions
+                :type="m.domain.state === 'OK' ? 'success' : (m.domain.state === 'EXPIRING' ? 'warning' : 'danger')"
+                class="card-state-tag"
+              >
+                {{ m.domain.state === 'EXPIRED' ? t('monitors.domainTagExpired') : m.domain.state === 'ERROR' ? t('monitors.domainTagError') : t('monitors.domainTag', { days: m.domain.daysLeft }) }}
+              </el-tag>
               <el-tag
                 size="small"
                 disable-transitions
@@ -929,6 +1282,99 @@ function pct(part: number, total: number): string {
 }
 .health-bar .seg.paused {
   background: #cbd5e1;
+}
+
+/* 即将到期的 SSL / 域名双栏列表:紧跟顶部汇总,与最近状态变动保持同一视觉语言。 */
+.expiry-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1100px) {
+  .expiry-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+.expiry-card :deep(.el-card__header) {
+  padding: 14px 18px;
+  background: #ffffff;
+}
+
+.expiry-card :deep(.el-card__body) {
+  padding: 0;
+}
+
+.expiry-card :deep(.el-table__row) {
+  cursor: pointer;
+}
+
+.expiry-card :deep(.el-table__row.row-expired td:first-child) {
+  box-shadow: inset 3px 0 0 var(--um-down);
+}
+
+.expiry-card :deep(.el-table__row.row-expiring td:first-child) {
+  box-shadow: inset 3px 0 0 var(--um-breach);
+}
+
+.stats-total.is-alert {
+  color: var(--um-down);
+  background: rgba(254, 242, 242, 0.9);
+  border-color: rgba(239, 68, 68, 0.28);
+}
+
+.expiry-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.expiry-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.expiry-dot.expired {
+  background: var(--um-down);
+}
+
+.expiry-dot.expiring {
+  background: var(--um-breach);
+}
+
+.expiry-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.expiry-domain-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.expiry-name {
+  font-weight: 600;
+  color: var(--um-text-strong);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.expiry-sub {
+  font-size: 11.5px;
+  color: var(--um-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 最近状态变动记录:紧跟顶部汇总,是"刚刚发生了什么"的第一落点。 */

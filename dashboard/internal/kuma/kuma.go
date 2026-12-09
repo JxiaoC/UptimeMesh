@@ -503,6 +503,12 @@ func DedupeKeyOf(typ, target string, port int, name string) string {
 	switch typ {
 	case MeshTypeTCP:
 		target = net.JoinHostPort(strings.TrimSpace(target), strconv.Itoa(port))
+	case "ssl":
+		p := port
+		if p <= 0 {
+			p = 443
+		}
+		target = net.JoinHostPort(strings.TrimSpace(target), strconv.Itoa(p))
 	case MeshTypePush:
 		target = name
 	}

@@ -34,7 +34,10 @@ const Kind = "uptimemesh.config"
 //
 // v2 起 Monitor 增加 certCheck / certExpiryDays(HTTP(S) 证书到期监控,
 // 见 .scratch/cert-monitor/spec.md)。
-const CurrentVersion = 2
+// v3 起增加独立 ssl / domain 监控类型、Monitor 的 certRepeatHours / domainCheck /
+// domainExpiryDays / domainRepeatHours / domainManualExpire / domainManualExpireAt,
+// 以及 Settings.domainCheckIntervalHours。
+const CurrentVersion = 3
 
 // ExportedAtLayout 是 exportedAt 的时间格式,与接口里其它时间字段一致。
 const ExportedAtLayout = "2006-01-02 15:04:05"
@@ -75,8 +78,9 @@ type File struct {
 // 三个字段都用指针,以区分「文件里没有这一项」与「文件里显式写了 0/空」:
 // 前者不动本地设置,后者是用户的真实取值(非法时才跳过)。
 type Settings struct {
-	ResultRetentionDays *int `json:"resultRetentionDays,omitempty"`
-	StatusStripRounds   *int `json:"statusStripRounds,omitempty"`
+	ResultRetentionDays      *int `json:"resultRetentionDays,omitempty"`
+	StatusStripRounds        *int `json:"statusStripRounds,omitempty"`
+	DomainCheckIntervalHours *int `json:"domainCheckIntervalHours,omitempty"`
 	// NotifyTemplates 为 nil 表示「文件里没有这一节」= 不动本地模板;
 	// 指向空 map 表示「源实例三个事件全用内置默认」= 本地模板整体回落默认。
 	NotifyTemplates *NotifyTemplates `json:"notifyTemplates,omitempty"`
@@ -127,10 +131,16 @@ type Monitor struct {
 	ExpectContains    []string          `json:"expectContains,omitempty"`
 	ExpectNotContains []string          `json:"expectNotContains,omitempty"`
 	AllowInsecureTLS  *bool             `json:"allowInsecureTLS,omitempty"`
-	// CertCheck / CertExpiryDays 是 HTTP(S) 证书到期监控(仅 http 类型有意义)。
-	// 指针区分「文件里没写」(回落默认:勾选 / 7 天)与「显式写了 false / 0」。
-	CertCheck      *bool `json:"certCheck,omitempty"`
-	CertExpiryDays *int  `json:"certExpiryDays,omitempty"`
+	// CertCheck / CertExpiryDays / CertRepeatHours 是 SSL 证书到期监控配置。
+	CertCheck       *bool `json:"certCheck,omitempty"`
+	CertExpiryDays  *int  `json:"certExpiryDays,omitempty"`
+	CertRepeatHours *int  `json:"certRepeatHours,omitempty"`
+	// DomainCheck / DomainExpiryDays / DomainRepeatHours / DomainManualExpire 是域名到期监控配置。
+	DomainCheck          *bool  `json:"domainCheck,omitempty"`
+	DomainExpiryDays     *int   `json:"domainExpiryDays,omitempty"`
+	DomainRepeatHours    *int   `json:"domainRepeatHours,omitempty"`
+	DomainManualExpire   *bool  `json:"domainManualExpire,omitempty"`
+	DomainManualExpireAt string `json:"domainManualExpireAt,omitempty"`
 	InvertMode        *bool             `json:"invertMode,omitempty"`
 	IPVersion         string            `json:"ipVersion,omitempty"`
 	// JSON 断言(JSONata 表达式取值后与期望值比较)。

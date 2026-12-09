@@ -27,6 +27,9 @@ const (
 	// EvCertFlipped 是证书到期提醒状态翻转(CERT_EXPIRING/CERT_RENEWED):列表页据此
 	// 就地更新监控名后的证书标签,详情页刷新证书状态,不必等下一次配置对齐。
 	EvCertFlipped = "cert_flipped"
+	// EvDomainFlipped 是根域名到期提醒状态翻转/升级/重复/恢复(DOMAIN_EXPIRING/DOMAIN_RENEWED):
+	// 列表页、总览页与详情页据此就地更新关联监控的域名到期标签与卡片。
+	EvDomainFlipped = "domain_flipped"
 )
 
 // ReqMonitorStrips 是浏览器请求状态条快照的帧类型(与回帧同名,见 Hub.handle)。
@@ -145,15 +148,41 @@ type AgentChangedData struct {
 type CertFlippedData struct {
 	MonitorID string `json:"monitorId"`
 	Name      string `json:"name"`
-	// CertState 是翻转后的状态(OK | EXPIRING)。
+	// CertState 是翻转后的状态(OK | EXPIRING | EXPIRED | ERROR)。
 	CertState string `json:"certState"`
 	// CertDays 是剩余天数(负 = 已过期);CertNotAfter 是到期时间(服务端本地时区文本)。
-	CertDays     int    `json:"certDays"`
-	CertNotAfter string `json:"certNotAfter"`
-	// CertThreshold 是监控配置的提醒阈值天数。
-	CertThreshold int `json:"certThreshold"`
+	CertDays      int      `json:"certDays"`
+	CertNotAfter  string   `json:"certNotAfter"`
+	CertNotBefore string   `json:"certNotBefore,omitempty"`
+	CertThreshold int      `json:"certThreshold"`
+	Issuer        string   `json:"issuer,omitempty"`
+	Subject       string   `json:"subject,omitempty"`
+	SANs          []string `json:"sans,omitempty"`
+	TLSVersion    string   `json:"tlsVersion,omitempty"`
+	Error         string   `json:"error,omitempty"`
+	Alerting      bool     `json:"alerting,omitempty"`
+	AlertCount    int      `json:"alertCount,omitempty"`
+	CheckedAt     string   `json:"checkedAt,omitempty"`
 	// Event 是本次翻转的事件类型(CERT_EXPIRING | CERT_RENEWED)。
 	Event string `json:"event"`
+}
+
+// DomainFlippedData 根域名到期提醒状态变化(关联到同一根域名的所有监控一次更新)。
+type DomainFlippedData struct {
+	RootDomain   string   `json:"rootDomain"`
+	MonitorIDs   []string `json:"monitorIds"`
+	State        string   `json:"state"` // OK | EXPIRING | EXPIRED | ERROR
+	ExpireAt     string   `json:"expireAt,omitempty"`
+	DaysLeft     int      `json:"daysLeft"`
+	CreatedAt    string   `json:"createdAt,omitempty"`
+	Registrar    string   `json:"registrar,omitempty"`
+	Source       string   `json:"source,omitempty"`
+	ManualExpire bool     `json:"manualExpire,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	Alerting     bool     `json:"alerting,omitempty"`
+	AlertCount   int      `json:"alertCount,omitempty"`
+	CheckedAt    string   `json:"checkedAt,omitempty"`
+	Event        string   `json:"event"` // DOMAIN_EXPIRING | DOMAIN_RENEWED
 }
 
 // MonitorsChangedData 批量暂停/恢复:每项与 GET /monitors 的一行同构,但**不含

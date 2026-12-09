@@ -176,11 +176,13 @@ type configPlan struct {
 
 // plannedSettings 面板设置的处置(逐项独立:非法项只跳过,不影响监控导入)。
 type plannedSettings struct {
-	days          *int
-	rounds        *int
-	templates     *map[string]notifytmpl.Template
-	currentDays   int
-	currentRounds int
+	days                  *int
+	rounds                *int
+	domainInterval        *int
+	templates             *map[string]notifytmpl.Template
+	currentDays           int
+	currentRounds         int
+	currentDomainInterval int
 	// templateActions 按事件说明模板会怎么变(预览展示用)。
 	templateActions []templateAction
 	applied         []string
@@ -327,7 +329,11 @@ func (a *API) planConfigSettings(ctx context.Context, plan *configPlan) error {
 	if days <= 0 {
 		days = store.DefaultResultRetentionDays
 	}
-	ps := &plannedSettings{currentDays: days, currentRounds: store.NormalizeStatusStripRounds(st.StatusStripRounds)}
+	ps := &plannedSettings{
+		currentDays:           days,
+		currentRounds:         store.NormalizeStatusStripRounds(st.StatusStripRounds),
+		currentDomainInterval: store.NormalizeDomainCheckIntervalHours(st.DomainCheckIntervalHours),
+	}
 
 	if cfg.ResultRetentionDays != nil {
 		if v := *cfg.ResultRetentionDays; v < 1 || v > 365 {
@@ -342,6 +348,14 @@ func (a *API) planConfigSettings(ctx context.Context, plan *configPlan) error {
 				v, store.MinStatusStripRounds, store.MaxStatusStripRounds)
 		} else {
 			ps.rounds = &v
+		}
+	}
+	if cfg.DomainCheckIntervalHours != nil {
+		if v := *cfg.DomainCheckIntervalHours; v < store.MinDomainCheckIntervalHours || v > store.MaxDomainCheckIntervalHours {
+			plan.warn("配置里的域名检查周期 %d 不在 %d~%d 小时之间,已跳过该项",
+				v, store.MinDomainCheckIntervalHours, store.MaxDomainCheckIntervalHours)
+		} else {
+			ps.domainInterval = &v
 		}
 	}
 	if cfg.NotifyTemplates != nil {
@@ -420,15 +434,19 @@ func configMonitorReq(entry configfile.Monitor, req configImportReq,
 		JSONPath:      entry.JSONPath, JSONPathOperator: entry.JSONPathOperator,
 		ExpectedValue: entry.JSONAssertExpected,
 		TargetHost:    entry.TargetHost, Port: entry.Port, SpeedUnit: entry.SpeedUnit,
-		// 证书到期监控:老版本配置文件没有这两项,回落默认(勾选 + 7 天,与新建一致);
-		// 显式写了则按文件取值(applyCertConfig 里统一校验与归一化)。
-		CertExpiryDays: intValue(entry.CertExpiryDays, DefaultCertExpiryDays),
+		// 证书与域名到期监控配置:缺字段回落各类型默认(applyCertConfig / applyDomainConfig 统一校验)。
+		CertExpiryDays:       intValue(entry.CertExpiryDays, DefaultCertExpiryDays),
+		CertRepeatHours:      entry.CertRepeatHours,
+		DomainCheck:          entry.DomainCheck,
+		DomainExpiryDays:     intValue(entry.DomainExpiryDays, DefaultDomainExpiryDays),
+		DomainRepeatHours:    entry.DomainRepeatHours,
+		DomainManualExpire:   entry.DomainManualExpire,
+		DomainManualExpireAt: entry.DomainManualExpireAt,
 		// 指派:节点 ID 属于各实例,一律用导入表单的值;文件里的 assignMode 只作记录。
 		AssignMode: req.AssignMode, AgentIds: req.AssignedAgentIds, ExcludeIds: req.ExcludedAgentIds,
 	}
-	// CertCheck 用指针:文件里没写 ⇒ nil ⇒ 按勾选处理(boolValue 的默认 true 语义)。
-	certCheck := boolValue(entry.CertCheck, true)
-	mr.CertCheck = &certCheck
+	// CertCheck 用指针:文件里没写 ⇒ nil(http 默认 true,download/tcp 默认 false,ssl 强制 true)。
+	mr.CertCheck = entry.CertCheck
 	// 通知渠道的 ID 在这里还定不下来(将要新建的渠道此刻没有 ID),由
 	// applyChannels / applyMonitors 建好后按名字回填 —— 计划阶段只负责剔除无效引用。
 	// push 上报令牌:能沿用就沿用(已部署的上报脚本不用改指向),冲突则另生成一个。
@@ -549,6 +567,10 @@ func (p *configPlan) settingsView() g.Map {
 	if ps.rounds != nil {
 		changes = append(changes, g.Map{"key": "statusStripRounds",
 			"current": ps.currentRounds, "next": *ps.rounds})
+	}
+	if ps.domainInterval != nil {
+		changes = append(changes, g.Map{"key": "domainCheckIntervalHours",
+			"current": ps.currentDomainInterval, "next": *ps.domainInterval})
 	}
 	if ps.templates != nil {
 		changes = append(changes, g.Map{"key": "notifyTemplates", "current": -1, "next": len(*ps.templates)})
@@ -710,6 +732,7 @@ func (a *API) applyMonitors(ctx context.Context, plan *configPlan,
 				// 覆盖成暂停时清掉连续破线计数(与单行暂停同语义:维护窗口不计入)。
 				_ = a.Store.ResetMonitorsConsecutive(ctx, []store.ID{m.ID})
 			}
+			a.syncMonitorDomainOnSave(ctx, m)
 			counts.updated++
 			touched = append(touched, m)
 			items = append(items, g.Map{"name": m.Name, "id": m.ID.Hex(), "type": m.Type,
@@ -722,6 +745,7 @@ func (a *API) applyMonitors(ctx context.Context, plan *configPlan,
 					"ok": false, "message": "写入失败"})
 				continue
 			}
+			a.syncMonitorDomainOnSave(ctx, m)
 			counts.created++
 			touched = append(touched, m)
 			message := "已创建"
@@ -775,6 +799,13 @@ func (a *API) applyConfigSettings(ctx context.Context, plan *configPlan, importS
 			plan.warn("最近状态格数写入失败: %v", err)
 		} else {
 			applied = append(applied, "statusStripRounds")
+		}
+	}
+	if ps.domainInterval != nil {
+		if err := a.Store.UpdateDomainCheckIntervalHours(ctx, *ps.domainInterval); err != nil {
+			plan.warn("域名检查周期写入失败: %v", err)
+		} else {
+			applied = append(applied, "domainCheckIntervalHours")
 		}
 	}
 	if ps.templates != nil {
