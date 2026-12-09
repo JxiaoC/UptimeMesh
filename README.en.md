@@ -34,18 +34,31 @@ So when is UptimeMesh the right tool?
 | Installing, approving and upgrading your own nodes (systemd services) from the dashboard | UptimeMesh |
 | Multi-point probing from inside private networks (nodes dial out, no inbound port needed) | UptimeMesh |
 
+## UI Preview
+
+The web dashboard has been **completely redesigned with a new observability console UI** (dark gradient sidebar + crisp light top bar, built-in linear icons, live WebSocket indicators, global alert badges & dynamic favicon, and click-to-open monitor detail dialogs with inline editing), and now highlights **Expiring SSL Certificates** and **Expiring Domains** directly on the Overview page (default Chinese UI; switchable to English from the top-right corner):
+
+<div align="center">
+  <img src="docs/screenshots/ui-preview.png" alt="UptimeMesh redesigned dashboard UI preview" width="100%">
+</div>
+
 ## Features
 
 - **Multi-node probing**: a monitor can be assigned to several Agents (fixed node list / all nodes / all-but-excluded); every node probes the same round independently, and the Dashboard aggregates this round's success rate.
-- **Five monitor types**: HTTP(S), PING (ICMP), TCP port, Push (external report) and Download speed.
-- **Round-driven judging and alerting**: a monitor flips to DOWN only when this round's success rate stays below the threshold for **N consecutive rounds**; flips send alerts and recoveries send notifications; every state change is recorded with its round and shown on a timeline.
+- **Seven monitor types**: HTTP(S), PING (ICMP), TCP port, Push (external report), Download speed, **SSL certificate**, and **Domain expiry**.
+- **SSL certificate & domain expiry monitoring**: available both as **standalone monitor types** and as **attached checks** (HTTPS monitors enable SSL and domain expiry checks by default; Download / TCP / PING / SSL support optional attachment), with all checks executed strictly on Agents (ADR-0002):
+  - **SSL certificates**: Agents perform TLS handshakes to capture leaf certificate metadata (issuer, subject, validity dates, SANs, TLS version and verification errors; HTTPS checks run a bounded follow-up TLS probe on verification failure so certificate details still show up), tracked across `OK` / `EXPIRING` / `EXPIRED` / `ERROR`.
+  - **Domain expiry**: normalizes targets to eTLD+1 **root domains** via the Public Suffix List, deduplicates and shares results per root domain, and dispatches low-frequency **RDAP → WHOIS fallback** lookups to a single capable online Agent on a global interval (12 h by default); supports **manual expiry date overrides** to skip external queries for special TLDs or rate-limited registries.
+  - **Tiered reminders & expiry views**: configurable advance warning days, periodic repeat reminders, immediate push on severity escalation (`EXPIRING → EXPIRED / ERROR`), and recovery notices when renewed; the Overview page includes side-by-side **Expiring SSL Certificates** and **Expiring Domains** cards, and the Monitors list adds sortable expiry-day columns.
+- **Redesigned console UI**: dark slate sidebar + clean light top bar, custom linear icon set, WebSocket live/polling indicators with incremental updates, global alert pill/badge and dynamic browser favicon, detail dialog with inline editing and single-line agent detail popups, plus **type filtering**, **copy monitor**, and a persistent **column selector** on the Monitors list.
+- **Round-driven judging and alerting**: a monitor flips to DOWN only when this round's success rate stays below the threshold for **N consecutive rounds**; flips send alerts and recoveries send notifications; every state change is recorded with its round and shown on a timeline (recovery rows also record how long the alert lasted).
 - **Explicit missing-sample semantics**: offline nodes are excluded from the denominator, nodes that are alive but silent count as failures, and tasks that were never dispatched are recorded separately (an online node is never falsely reported as “offline”).
-- **Notifications**: a generic JSON webhook with per-event (DOWN / UP / TEST) title and body templates; each channel can also define a **request body template** so the payload matches what DingTalk / WeCom / Slack / bark bots expect. Channels support “test send” and “apply to all monitors”.
-- **Full Agent lifecycle**: a one-line installer (Linux + systemd, with binaries distributed by the Dashboard), pending-approval enrollment, persisted per-node credentials, revoke / delete (soft delete, history kept), **one-click self-upgrade** and “outdated / needs reinstall” hints.
+- **Notifications**: a generic JSON webhook with per-event (`DOWN` / `UP` / `CERT_EXPIRING` / `CERT_RENEWED` / `DOMAIN_EXPIRING` / `DOMAIN_RENEWED` / `AGENT_DOWN` / `AGENT_UP` / `TEST`) title and body templates; each channel can also define a **request body template** so the payload matches what DingTalk / WeCom / Slack / bark bots expect, with “test send”, “apply to all monitors”, and independent “enabled” / “agent notices” switches; a dedicated **Notification Logs** page keeps a permanent audit trail of every delivery.
+- **Full Agent lifecycle**: a one-line installer (Linux + systemd, with binaries distributed by the Dashboard), pending-approval enrollment, persisted per-node credentials, revoke / delete (soft delete, history kept), **one-click self-upgrade** and “outdated / needs reinstall” hints, plus debounced agent offline and back-online notifications.
 - **Fine-grained probe control**: expected status codes (including ranges such as `400~499`), required / forbidden keywords, JSONata JSON assertions, ignore TLS errors, redirect following, IP version (auto / IPv4 / IPv6) and **invert mode** (a failed probe counts as healthy).
-- **Organisation and presentation**: monitor groups, group cards on the overview page, recent-status strips, trend charts, per-node round details, region (flag + localized name) and node network-capability badges.
+- **Organisation and presentation**: monitor groups, Overview summary cards with **Expiring SSL / Domain** lists and recent state-change feed, group cards, recent-status strips and customizable columns on the Monitors list, trend charts, per-node round details, region (flag + localized name) and node network-capability badges.
 - **Low-maintenance storage**: a single SQLite file (pure-Go driver, no CGO) with no separate database container; raw results are pruned by retention (31 days by default) and hourly aggregates (the data source for the 24h/7d/30d availability rates) are kept for a fixed 31 days; the settings page shows database usage and offers a “compact database” action.
-- **Configuration migration**: the settings page exports monitors (all five types with every probe detail), notification channels, notification templates and panel settings into **one JSON file**, and imports such a file back (moving to another machine, bulk backups). The file holds no secrets and no history, **older files import directly while a newer file is rejected** with a prompt to upgrade the dashboard first.
+- **Configuration migration**: the settings page exports monitors (all seven types with every probe, SSL and domain-expiry detail), notification channels, notification templates and panel settings into **one JSON file** (currently config v3), and imports such a file back (moving to another machine, bulk backups). The file holds no secrets and no history, **older files import directly while a newer file is rejected** with a prompt to upgrade the dashboard first.
 - **Bilingual UI**: Chinese by default, switchable to English from the top-right corner (also on the login page).
 
 ## Architecture and how it works
@@ -61,15 +74,15 @@ So when is UptimeMesh the right tool?
                     │  · single-file SQLite storage           │
                     └───────────────▲─────────────────────────┘
                                     │ WebSocket (agents dial in)
-                    ┌───────────────┴──┬──────────────────┐
-                    │ Agent beijing-01 │ Agent hongkong-01│ … as many nodes as you need
-                    │ HTTP / PING / TCP / download speed   │
-                    └──────────────────┴──────────────────┘
+                    ┌───────────────┴──┬──────────────────────────┐
+                    │ Agent beijing-01 │ Agent hongkong-01        │ … as many nodes as you need
+                    │ HTTP / PING / TCP / Download / SSL / Domain │
+                    └──────────────────┴──────────────────────────┘
 ```
 
 Three core principles (see the decision records in [`docs/adr/`](docs/adr/)):
 
-1. **The Dashboard never performs checks** ([ADR-0002](docs/adr/0002-dashboard-never-checks.md)): availability is based solely on what nodes report.
+1. **The Dashboard never performs checks** ([ADR-0002](docs/adr/0002-dashboard-never-checks.md)): availability, SSL TLS handshakes, and domain RDAP/WHOIS lookups are all performed exclusively by Agents and reported back.
 2. **Rounds are driven by the Dashboard** ([ADR-0003](docs/adr/0003-dashboard-driven-probe-rounds.md)): a round snapshot is created per monitor period and dispatched, and multi-node results are aggregated per round; a round with no samples at all becomes UNKNOWN.
 3. **A WebSocket long connection** ([ADR-0001](docs/adr/0001-websocket-command-channel.md)): Agents dial into the Dashboard, so tasks and results flow in real time; heartbeats run every 10 s and three missed beats mark a node offline, with an additional periodic keepalive probe.
 
@@ -148,10 +161,11 @@ Monitors → **New monitor**:
 
 | Setting | Description |
 |---|---|
-| Type | HTTP(S): method / headers / body / expected status code / keywords / JSON query assertion; PING: a single ICMP packet (one per node per round); TCP port: a successful connection is a success; Push: an external system reports to a dedicated URL; Download speed: each node downloads a file and measures throughput |
-| Period | 10–3600 s (round frequency, default 60); download-speed monitors probe nodes serially within a round, so the effective interval is never shorter than the period |
-| Timeout | Probe timeout, must be ≤ period |
+| Type | HTTP(S): method / headers / body / expected status code / keywords / JSON query assertion (HTTPS enables SSL & domain expiry checks by default); PING: a single ICMP packet (one per node per round); TCP port: a successful connection is a success; Push: an external system reports to a dedicated URL; Download speed: each node downloads a file and measures throughput; **SSL certificate**: standalone TLS handshake capturing certificate metadata and expiry; **Domain expiry**: root-domain-deduplicated RDAP/WHOIS expiry check (Download / TCP / PING / SSL also support optional attachment) |
+| Period | Regular monitors 10–3600 s (default 60); `SSL certificate` up to 86400 s; `Domain expiry` 60–86400 s (global root-domain refresh interval is configurable in Settings, default 12 h); download-speed monitors probe nodes serially within a round, so the effective interval is never shorter than the period |
+| Timeout | Probe timeout, must be ≤ period (capped at 120 s for SSL / domain) |
 | Threshold + consecutive breach rounds | Default `100% × 3 rounds`: only when this round's success rate stays below 100% for 3 consecutive rounds does the monitor flip to DOWN (for download-speed monitors the threshold is a speed floor, in `KB/s` or `MB/s`) |
+| SSL / domain expiry | Configurable advance warning days (defaults: 7 d for SSL, 30 d for domains; 1–365 d) and repeat reminder interval (default 24 h; 0 = alert only on state change or escalation); domains support **manual expiry overrides** for special TLDs or rate limits, and the detail view offers one-click “Check now” and “Reset reminder” actions |
 | Assigned nodes | At least one **approved** node; “all nodes (including future ones)” and “exclude nodes” are also available, so newly added nodes need no edits |
 | Notification channels | Create a global webhook on the Channels page first, then select it in the monitor |
 
@@ -163,8 +177,8 @@ Create a webhook (`http(s)` URL) on the Channels page:
 
 - Leave the request body template empty ⇒ a generic JSON payload is sent: structured fields (`event`, `monitorName`, `url`, `roundSuccessRate`, `errorCount`, `timestamp`, …) plus `title` / `content` rendered from your templates.
 - Fill in a **request body template** ⇒ the payload matches the JSON structure expected by DingTalk / WeCom / Slack bots, with `{{title}}`, `{{content}}` and the event variables; values are escaped as JSON and the rendered result must be valid JSON (the dialog documents the variables and previews the result live).
-- Wording is configured per event type (DOWN / UP / TEST) under Settings → Notification templates, with placeholders such as `{{monitorName}}`, `{{url}}`, `{{successRate}}`, `{{speed}}`, `{{agents}}`, `{{errorCount}}` and `{{timestamp}}`. `{{agents}}` is the **per-node detail** of the round that triggered the flip (one line per node) and `{{errorCount}}` is how many enabled monitors are still alerting. Clearing both fields restores the built-in defaults.
-- The Channels page also supports “test send” and “apply to all monitors” (it appends the channel to every monitor without touching other channels).
+- Wording is configured per event type (`DOWN` / `UP` / `CERT_EXPIRING` / `CERT_RENEWED` / `DOMAIN_EXPIRING` / `DOMAIN_RENEWED` / `AGENT_DOWN` / `AGENT_UP` / `TEST`) under Settings → Notification templates, with placeholders such as `{{monitorName}}`, `{{url}}`, `{{successRate}}`, `{{speed}}`, `{{agents}}`, `{{errorCount}}`, `{{duration}}`, `{{certDays}}`, `{{certNotAfter}}`, `{{rootDomain}}`, `{{domainDays}}`, `{{domainExpireAt}}` and `{{timestamp}}`. `{{agents}}` is the **per-node detail** of the round that triggered the flip (one line per node) and `{{errorCount}}` is how many enabled monitors are still alerting. Clearing both fields restores the built-in defaults.
+- The Channels page also supports “test send”, “apply to all monitors” (it appends the channel to every monitor without touching other channels), and a per-channel **Agent notices** switch; every delivery attempt is permanently recorded on the **Notification Logs** page.
 - Every channel has an **enabled switch** (in the list row and in the dialog). A disabled channel receives no alert or recovery notices, while the monitor selections are kept — disabling is meant for temporarily muting a channel (for example while the group is busy with something else), and re-enabling resumes delivery immediately without touching any monitor. “Send test” ignores the switch, so a URL and template can be verified before enabling.
 
 ## Local development
@@ -218,7 +232,7 @@ agent/            node process (connect, probe, report, credential persistence, 
 shared/           protocol and probe implementations (shared by agent and dashboard)
 web/              Vue 3 + Vite + TS + Element Plus + ECharts frontend
 deploy/           docker-compose, Dockerfiles, build-agent.sh, bump-agent-version.sh, .env.example
-docs/             adr/ (decision records), protocol.md (WS frame contract), logo/ (brand assets), agents/ (collaboration guides)
+docs/             adr/ (decision records), protocol.md (WS frame contract), logo/ (brand assets), screenshots/ (UI previews), agents/ (collaboration guides)
 ```
 
 ## Documentation and contributing
