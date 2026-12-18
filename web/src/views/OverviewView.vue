@@ -1288,6 +1288,7 @@ function pct(part: number, total: number): string {
 .expiry-row {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 16px;
 }
 
@@ -1316,6 +1317,22 @@ function pct(part: number, total: number): string {
 
 .expiry-card :deep(.el-table__row.row-expiring td:first-child) {
   box-shadow: inset 3px 0 0 var(--um-breach);
+}
+
+/* 末行紧贴卡片底边，色条沿 1px 边框的内侧圆角收尾。 */
+.expiry-card :deep(.el-table__inner-wrapper::before),
+.changes-card :deep(.el-table__inner-wrapper::before) {
+  display: none;
+}
+
+.expiry-card :deep(.el-table__row:last-child td),
+.changes-card :deep(.el-table__row:last-child td) {
+  border-bottom: 0;
+}
+
+.expiry-card :deep(.el-table__row:last-child td:first-child),
+.changes-card :deep(.el-table__row:last-child td:first-child) {
+  border-bottom-left-radius: calc(var(--um-radius-lg) - 1px);
 }
 
 .stats-total.is-alert {
