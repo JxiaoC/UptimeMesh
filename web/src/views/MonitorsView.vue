@@ -175,6 +175,7 @@ type ColumnKey =
   | 'actions'
 
 const COLUMNS_STORAGE_KEY = 'um_monitors_columns_v1'
+const ACTIONS_COLUMN_WIDTH = 306
 const ALL_COLUMN_KEYS: ColumnKey[] = [
   'state',
   'name',
@@ -1361,6 +1362,7 @@ async function bulkRemove() {
       <el-table
         ref="tableRef"
         class="mon-table"
+        :style="{ '--actions-width': isColVisible('actions') ? ACTIONS_COLUMN_WIDTH + 'px' : '0px' }"
         :data="filteredMonitors"
         row-key="id"
         v-loading="loading"
@@ -1503,7 +1505,13 @@ async function bulkRemove() {
           </span>
         </template>
       </el-table-column>
-      <el-table-column v-if="isColVisible('recentStatus')" key="col-recentStatus" :label="t('monitors.columnRecentStatus')" :width="stripColumnWidth">
+      <el-table-column
+        v-if="isColVisible('recentStatus')"
+        key="col-recentStatus"
+        :label="t('monitors.columnRecentStatus')"
+        :width="stripColumnWidth"
+        class-name="col-recent-status"
+      >
         <template #header>
           <span class="strip-head">
             {{ t('monitors.columnRecentStatus') }}
@@ -1581,7 +1589,7 @@ async function bulkRemove() {
         v-if="isColVisible('actions')"
         key="col-actions"
         :label="t('monitors.columnActions')"
-        width="306"
+        :width="ACTIONS_COLUMN_WIDTH"
         class-name="col-actions"
         label-class-name="col-actions"
       >
@@ -1810,6 +1818,19 @@ async function bulkRemove() {
    overflow:hidden + text-overflow:ellipsis 省略,并用 show-overflow-tooltip 悬停看全。 */
 .mon-table :deep(.cell) {
   white-space: nowrap;
+}
+/* 用 clip 裁掉左侧旧轮次,避免 overflow:hidden 让 sticky 相对单元格而非表格滚动区定位。 */
+.mon-table :deep(td.col-recent-status .cell) {
+  overflow: clip;
+  margin-left: 12px;
+  padding-left: 0;
+}
+/* 只固定状态条的右端点,让不收缩的色块从这里向左铺开。为操作列和单元格右内边距留位。 */
+.mon-table :deep(td.col-recent-status .strip) {
+  position: sticky;
+  right: calc(var(--actions-width) + 12px);
+  width: 0;
+  margin-left: auto;
 }
 /* 标签单元格(分组/类型/指派节点)放不下时,让省略号出现在标签内部 ——
    el-tag 是 inline-flex,只靠 .cell 的 text-overflow 会被硬切掉半截文字。 */
